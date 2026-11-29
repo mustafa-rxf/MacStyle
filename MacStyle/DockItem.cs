@@ -1,0 +1,34 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows.Media;
+
+namespace MacStyle;
+
+public sealed class DockItem : INotifyPropertyChanged
+{
+    string name = "";
+    ImageSource? icon;
+    bool isRunning;
+
+    public string Name { get => name; set => Set(ref name, value); }
+    public ImageSource? Icon { get => icon; set => Set(ref icon, value); }
+    public bool IsRunning { get => isRunning; set => Set(ref isRunning, value); }
+
+    /// <summary>Çalışan pencereleri eşleştirmek için: exe yolu veya "aumid:...".</summary>
+    public string? Id { get; set; }
+    public string? ExePath { get; set; }
+    /// <summary>Tıklanınca açılacak hedef.</summary>
+    public string? Launch { get; set; }
+    public bool IsPinned { get; set; }
+    public bool IsTrash { get; init; }
+    public List<IntPtr> Windows { get; } = new();
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    void Set<T>(ref T field, T value, [CallerMemberName] string? prop = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
+    }
+}

@@ -1,0 +1,25 @@
+<Window x:Class="MacStyle.WifiWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:MacStyle"
+        Title="Wi-Fi"
+        WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        Background="Transparent" Width="300" SizeToContent="Height"
+        FontFamily="{StaticResource UiFont}" FontSize="13" Foreground="{DynamicResource PanelFg}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <Grid x:Name="Root" Background="#01000000">
+        <StackPanel Margin="14,12,14,10">
+            <!-- Başlık + anahtar (macOS Wi-Fi menüsü) -->
+            <Grid Margin="4,2,2,8">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Wi-Fi" FontWeight="Bold" FontSize="14"/>
+                    <TextBlock x:Name="Status" Text="" FontSize="11.5" Foreground="{DynamicResource PanelSub}"/>
+                </StackPanel>
+                <ToggleButton x:Name="WifiSwitch" Style="{StaticResource MacSwitch}" HorizontalAlignment="Right"
+                              VerticalAlignment="Center" Click="WifiSwitch_Click"/>
+            </Grid>
+            <Border Height="1" Background="{DynamicResource Line}" Margin="4,0,4,6"/>
+            <local:WifiList x:Name="List"/>
+        </StackPanel>
+    </Grid>
+</Window>

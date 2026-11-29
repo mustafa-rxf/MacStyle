@@ -1,0 +1,400 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using static MacStyle.Native;
+
+namespace MacStyle;
+
+public partial class MenuBarWindow : Window
+{
+    public const double BarHeight = 26;
+
+    IntPtr hwnd;
+    AppBar? appBar;
+    readonly DispatcherTimer clock = new(DispatcherPriority.Background);
+    readonly List<IntPtr> powerNotifications = new();
+    static readonly uint TaskbarCreated = RegisterWindowMessage("TaskbarCreated");
+
+    public MenuBarWindow()
+    {
+        InitializeComponent();
+        OpenOnPress(Root);
+        clock.Tick += (_, _) => UpdateClock();
+        SourceInitialized += OnSourceInitialized;
+        App.Foreground.Changed += UpdateActiveApp;
+        App.EnergySaverChanged += ApplyBackdrop;
+        NetworkChange.NetworkAddressChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
+        NetworkChange.NetworkAvailabilityChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
+        DpiChanged += (_, _) => Place();
+    }
+
+    /// <summary>Menü çubuğu penceresi (panellerin "dışarı tıklama" kontrolünde içeride sayılır).</summary>
+    public static IntPtr Handle { get; private set; }
+
+    void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        hwnd = new WindowInteropHelper(this).Handle;
+        Handle = hwnd;
+        Instance = this;
+        ShellWindow.Prepare(hwnd, rounded: false);
+        HwndSource.FromHwnd(hwnd)!.AddHook(WndProc);
+
+        App.Perf("bar src");
+        appBar = new AppBar(hwnd, ABE_TOP);
+        appBar.Register();
+        App.Perf("bar appbar");
+        appBar.PositionChanged += Place;
+        appBar.FullscreenChanged += fs =>
+        {
+            SetWindowPos(hwnd, fs ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            App.RaiseFullscreen(fs);
+        };
+
+        foreach (var g in new[] { GUID_BATTERY_PERCENTAGE_REMAINING, GUID_ACDC_POWER_SOURCE, GUID_CONSOLE_DISPLAY_STATE, GUID_POWER_SAVING_STATUS, GUID_ENERGY_SAVER_STATUS })
+        {
+            var guid = g;
+            var h = RegisterPowerSettingNotification(hwnd, ref guid, 0);
+            if (h != IntPtr.Zero) powerNotifications.Add(h);
+        }
+
+        // Alt+Boşluk: arama (macOS'ta Cmd+Boşluk). Kısayol tuşu olay tabanlıdır, klavyeyi izlemez.
+        RegisterHotKey(hwnd, 1, MOD_ALT | MOD_NOREPEAT, 0x20);
+
+        App.Perf("bar notif");
+        Place();
+        App.Perf("bar place");
+        ApplyBackdrop();
+        UpdatePower();
+        App.Perf("bar power");
+        UpdateNetwork();
+        App.Perf("bar net");
+        UpdateClock();
+        UpdateActiveApp(App.Foreground.Current);
+        App.Perf("bar active");
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        clock.Stop();
+        UnregisterHotKey(hwnd, 1);
+        foreach (var h in powerNotifications) UnregisterPowerSettingNotification(h);
+        powerNotifications.Clear();
+        appBar?.Unregister();
+        base.OnClosed(e);
+    }
+
+    void Place()
+    {
+        if (appBar == null) return;
+        double scale = ShellWindow.Scale(this);
+        int h = (int)Math.Round(BarHeight * scale);
+        var rc = appBar.Reserve(h);
+        SetWindowPos(hwnd, HWND_TOPMOST, rc.Left, rc.Top, rc.Right - rc.Left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+
+    void ApplyBackdrop()
+    {
+        bool on = App.UseTranslucency;
+        // macOS Tahoe: menü çubuğu tamamen şeffaf; arkasında doğrudan duvar kağıdı görünür.
+        // Beyaz yazı her duvar kağıdında okunsun diye üstte çok hafif bir gölgelenme + yazı gölgesi.
+        if (on)
+        {
+            var g = new LinearGradientBrush(Color.FromArgb(0x38, 0, 0, 0), Color.FromArgb(0x06, 0, 0, 0), 90);
+            g.Freeze();
+            Root.Background = g;
+            Root.Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                BlurRadius = 5, ShadowDepth = 0, Opacity = 0.45, Color = Colors.Black,
+                RenderingBias = System.Windows.Media.Effects.RenderingBias.Performance,
+            };
+        }
+        else
+        {
+            Root.Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x20));
+            Root.Effect = null;
+        }
+    }
+
+    IntPtr WndProc(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (DebugStats.Enabled) DebugStats.Hit($"bar msg 0x{msg:X}" + (msg == WM_POWERBROADCAST ? $" w={wParam}" : ""));
+        if (appBar != null && appBar.HandleMessage(msg, wParam, lParam)) { handled = true; return IntPtr.Zero; }
+
+        if (msg == WM_POWERBROADCAST)
+        {
+            if ((int)wParam == PBT_POWERSETTINGCHANGE)
+            {
+                var s = Marshal.PtrToStructure<POWERBROADCAST_SETTING>(lParam);
+                if (s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE)
+                {
+                    // Ekran kapalıyken saati hiç uyandırma.
+                    if (s.Data == 0) clock.Stop(); else { UpdateClock(); UpdatePower(); }
+                }
+                else if (s.PowerSetting == GUID_POWER_SAVING_STATUS || s.PowerSetting == GUID_ENERGY_SAVER_STATUS)
+                    App.RefreshEnergySaver();
+                else
+                    UpdatePower();
+            }
+            else if ((int)wParam == PBT_APMPOWERSTATUSCHANGE) UpdatePower();
+        }
+        else if (msg == WM_HOTKEY && (int)wParam == 1)
+            OpenSearch();
+        else if (msg == WM_DISPLAYCHANGE)
+            Dispatcher.BeginInvoke(Place, DispatcherPriority.Background);
+        else if (msg == TaskbarCreated)
+        {
+            // Explorer yeniden başladı: kaydı yenile, görev çubuğunu tekrar gizle.
+            if (App.Config.HideWindowsTaskbar) TaskbarHider.Hide();
+            appBar?.Unregister();
+            appBar?.Register();
+            Place();
+        }
+        return IntPtr.Zero;
+    }
+
+    // ---------------------------------------------------------------- Saat
+    void UpdateClock()
+    {
+        var now = DateTime.Now;
+        App.RaiseMinute();
+        ClockText.Text = now.ToString(App.Config.ClockFormat, CultureInfo.CurrentCulture);
+        // Sadece bir sonraki dakikanın başında uyan.
+        clock.Interval = TimeSpan.FromMilliseconds(60_000 - (now.Second * 1000 + now.Millisecond) + 30);
+        clock.Start();
+    }
+
+    // ---------------------------------------------------------------- Pil
+    void UpdatePower()
+    {
+        DebugStats.Hit("UpdatePower");
+        App.RaisePower();
+        if (!GetSystemPowerStatus(out var st) || (st.BatteryFlag & 128) != 0 || st.BatteryLifePercent > 100)
+        {
+            BatteryButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int pct = st.BatteryLifePercent;
+        bool plugged = st.ACLineStatus == 1;
+        bool charging = (st.BatteryFlag & 8) != 0;
+
+        BatteryButton.Visibility = Visibility.Visible;
+        BatteryText.Visibility = App.Config.ShowBatteryPercent ? Visibility.Visible : Visibility.Collapsed;
+        BatteryText.Text = string.Format(CultureInfo.CurrentCulture, "{0:P0}", pct / 100.0);
+        BatteryFill.Width = Math.Max(1.5, 17 * pct / 100.0);
+        Bolt.Visibility = plugged ? Visibility.Visible : Visibility.Collapsed;
+
+        Color fill = App.EnergySaver ? Color.FromRgb(0xFF, 0xD6, 0x0A)
+                   : plugged && charging ? Color.FromRgb(0x30, 0xD1, 0x58)
+                   : !plugged && pct <= 20 ? Color.FromRgb(0xFF, 0x45, 0x3A)
+                   : Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF);
+        BatteryFill.Background = new SolidColorBrush(fill);
+
+        string state = plugged ? (charging ? "Şarj oluyor" : "Prize takılı") : "Pil";
+        string time = !plugged && st.BatteryLifeTime > 0 ? $" — yaklaşık {TimeSpan.FromSeconds(st.BatteryLifeTime):h\\:mm} kaldı" : "";
+        BatteryButton.ToolTip = $"{state}: %{pct}{time}" + (App.EnergySaver ? "\nEnerji tasarrufu açık" : "");
+    }
+
+    // ---------------------------------------------------------------- Ağ
+    void UpdateNetwork()
+    {
+        DebugStats.Hit("UpdateNetwork");
+        bool wifi = false, ethernet = false;
+        string? ssidName = null;
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) { wifi = true; ssidName ??= ni.Name; }
+                else if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet && !ni.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase)
+                         && !ni.Description.Contains("Hyper-V", StringComparison.OrdinalIgnoreCase)) ethernet = true;
+            }
+        }
+        catch { }
+
+        NetIcon.Text = !wifi && ethernet ? "" : "";
+        NetIcon.Opacity = wifi || ethernet ? 1.0 : 0.35;
+        NetButton.ToolTip = wifi ? "Wi-Fi bağlı" : ethernet ? "Ethernet bağlı" : "Bağlantı yok";
+    }
+
+    // ---------------------------------------------------------------- Aktif uygulama
+    void UpdateActiveApp(IntPtr fg)
+    {
+        DebugStats.Hit("UpdateActiveApp");
+        if (fg == IntPtr.Zero) return;
+        string cls = ClassName(fg);
+        if (cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+        {
+            AppName.Text = "Masaüstü";
+            return;
+        }
+        var (id, exe) = WindowTracker.Identify(fg);
+        if (id == null) { var t = WindowTitle(fg); if (t.Length > 0) AppName.Text = t; return; }
+        AppName.Text = AppNames.For(id, exe, fg);
+    }
+
+    // ---------------------------------------------------------------- Tıklamalar
+    /// <summary>
+    /// macOS'taki gibi menüler fareye BASILDIĞI anda açılsın. (Ayrıca odak almayan pencerede
+    /// WPF'in ilk tıklamada Click üretmeme sorununu da ortadan kaldırır.)
+    /// </summary>
+    static void OpenOnPress(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            if (child is Button b)
+                b.PreviewMouseLeftButtonDown += (_, e) =>
+                {
+                    e.Handled = true;
+                    b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent, b));
+                };
+            OpenOnPress(child);
+        }
+    }
+
+    // Paneller menü çubuğunun altından açılır (Windows'un alttan açılan panelleri yerine).
+    ControlCenterWindow? controlCenter;
+    WifiWindow? wifi;
+    CalendarWindow? calendar;
+    SearchWindow? search;
+    BatteryWindow? battery;
+    public static MenuBarWindow? Instance { get; private set; }
+
+    // Not: Açık paneli burada önceden kapatmıyoruz. Önce yenisi açılır (odağı alır), eskisi kendiliğinden kapanır;
+    // aksi halde odak arkadaki uygulamaya kayıp yeni panel açılamıyordu.
+    void OpenSearch() => PopupPanel.Toggle(ref search, () => new SearchWindow());
+    public void OpenBattery() => PopupPanel.Toggle(ref battery, () => new BatteryWindow());
+    void Battery_Click(object sender, RoutedEventArgs e) => OpenBattery();
+
+    void QuickSettings_Click(object sender, RoutedEventArgs e) => OpenControlCenter(false);
+    void Wifi_Click(object sender, RoutedEventArgs e) => PopupPanel.Toggle(ref wifi, () => new WifiWindow());
+    void Search_Click(object sender, RoutedEventArgs e) => OpenSearch();
+
+    void OpenControlCenter(bool wifi)
+    {
+        if (controlCenter != null && !controlCenter.IsVisible) controlCenter.ExpandWifi = wifi;
+        PopupPanel.Toggle(ref controlCenter, () => new ControlCenterWindow(wifi));
+    }
+
+    /// <summary>
+    /// Açılıştan kısa süre sonra, boştayken panelleri ekran dışında bir kez hazırlar (pencere + çizim yüzeyi).
+    /// Sonra hep aynı pencereler gizlenip gösterilir: tıklayınca anında açılırlar.
+    /// </summary>
+    public void PrewarmPanels()
+    {
+        var steps = new Action[]
+        {
+            () => PopupPanel.Prepare(ref controlCenter, () => new ControlCenterWindow(false)),
+            () => PopupPanel.Prepare(ref battery, () => new BatteryWindow()),
+            () => PopupPanel.Prepare(ref wifi, () => new WifiWindow()),
+            () => PopupPanel.Prepare(ref calendar, () => new CalendarWindow()),
+            () => PopupPanel.Prepare(ref search, () => new SearchWindow()),
+        };
+        int i = 0;
+        void Next()
+        {
+            if (i >= steps.Length)
+            {
+                if (App.PerfOn)
+                {
+                    using var pr = System.Diagnostics.Process.GetCurrentProcess();
+                    App.Perf($"mem: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB ws={pr.WorkingSet64 / 1048576}MB");
+                }
+                return;
+            }
+            try { steps[i++](); } catch (Exception ex) { App.Log(ex); }
+            Dispatcher.BeginInvoke(Next, DispatcherPriority.ApplicationIdle);
+        }
+        Dispatcher.BeginInvoke(Next, DispatcherPriority.ApplicationIdle);
+    }
+
+    void Clock_Click(object sender, RoutedEventArgs e) => PopupPanel.Toggle(ref calendar, () => new CalendarWindow());
+
+    void Logo_Click(object sender, RoutedEventArgs e)
+    {
+        var app = (App)Application.Current;
+        var menu = new ContextMenu { PlacementTarget = LogoButton, Placement = PlacementMode.Bottom, VerticalOffset = 2 };
+
+        menu.Items.Add(Item("Bu Bilgisayar Hakkında", () => Open("ms-settings:about")));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Sistem Ayarları…", () => Open("ms-settings:")));
+        menu.Items.Add(Item("Pil ve Güç…", () => Open("ms-settings:batterysaver")));
+        menu.Items.Add(Item("Görev Yöneticisi", () => Open("taskmgr.exe")));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Uyku", Sleep));
+        menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayar yeniden başlatılsın mı?", () => Run("shutdown.exe", "/r /t 0"))));
+        menu.Items.Add(Item("Kapat…", () => Confirm("Bilgisayar kapatılsın mı?", () => Run("shutdown.exe", "/s /t 0"))));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Ekranı Kilitle", () => LockWorkStation()));
+        menu.Items.Add(Item("Oturumu Kapat…", () => Confirm("Oturum kapatılsın mı?", () => Run("shutdown.exe", "/l"))));
+        menu.Items.Add(new Separator());
+
+        var sub = new MenuItem { Header = "MacStyle" };
+        var auto = new MenuItem { Header = "Oturum açılınca başlat", IsCheckable = true, IsChecked = App.AutoStart };
+        auto.Click += (_, _) => App.AutoStart = auto.IsChecked;
+        var taskbar = new MenuItem { Header = "Windows görev çubuğunu gizle", IsCheckable = true, IsChecked = App.Config.HideWindowsTaskbar };
+        taskbar.Click += (_, _) => app.SetTaskbarHidden(taskbar.IsChecked);
+        var glass = new MenuItem { Header = "Buzlu cam efekti", IsCheckable = true, IsChecked = App.Config.Translucent };
+        glass.Click += (_, _) =>
+        {
+            App.Config.Translucent = glass.IsChecked; App.Config.Save();
+            App.RefreshAppearance();
+        };
+        sub.Items.Add(auto);
+        sub.Items.Add(taskbar);
+        sub.Items.Add(glass);
+        var snap = new MenuItem { Header = "Pencereleri ekrana yapıştır (bölme)", IsCheckable = true, IsChecked = SystemTweaks.SnapEnabled };
+        snap.Click += (_, _) => SystemTweaks.SnapEnabled = snap.IsChecked;
+        var grid = new MenuItem { Header = "Masaüstü simgelerini ızgaraya hizala", IsCheckable = true, IsChecked = SystemTweaks.DesktopGrid };
+        grid.Click += (_, _) => SystemTweaks.SetDesktopGrid(grid.IsChecked);
+        var alttab = new MenuItem { Header = "Mac tarzı Alt+Tab", IsCheckable = true, IsChecked = App.Config.MacAltTab };
+        alttab.Click += (_, _) =>
+        {
+            App.Config.MacAltTab = alttab.IsChecked; App.Config.Save();
+            if (alttab.IsChecked) AppSwitcher.Start(); else AppSwitcher.Stop();
+        };
+        sub.Items.Add(snap);
+        sub.Items.Add(grid);
+        sub.Items.Add(alttab);
+        var widgets = new MenuItem { Header = "Masaüstüne Widget Ekle" };
+        foreach (var (type, name) in Widgets.Types)
+            widgets.Items.Add(Item(name, () => Widgets.Add(type)));
+        sub.Items.Add(new Separator());
+        sub.Items.Add(widgets);
+        sub.Items.Add(new Separator());
+        sub.Items.Add(Item("Ayar dosyasını aç", () => Open(Config.FilePath)));
+        sub.Items.Add(Item("MacStyle'dan çık", app.Quit));
+        menu.Items.Add(sub);
+
+        menu.IsOpen = true;
+    }
+
+    static MenuItem Item(string header, Action action)
+    {
+        var m = new MenuItem { Header = header };
+        m.Click += (_, _) => { try { action(); } catch (Exception ex) { App.Log(ex); } };
+        return m;
+    }
+
+    static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+    static void Run(string exe, string args) => Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
+
+    static void Confirm(string question, Action action)
+    {
+        if (MessageBox.Show(question, "MacStyle", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+            action();
+    }
+
+    /// <summary>
+    /// Modern Standby'lı (S0) cihazlarda ekranı kapatmak bilgisayarı bekleme moduna sokar —
+    /// güç düğmesine basmakla aynı.
+    /// </summary>
+    static void Sleep() => PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, new IntPtr(SC_MONITORPOWER), new IntPtr(2));
+}

@@ -1,0 +1,123 @@
+<Window x:Class="MacStyle.BatteryWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Pil"
+        WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        Background="Transparent" Width="300" SizeToContent="Height"
+        FontFamily="{StaticResource UiFont}" FontSize="13" Foreground="{DynamicResource PanelFg}"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+
+    <Window.Resources>
+        <Style x:Key="Sub" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="Foreground" Value="{DynamicResource PanelSub}"/>
+        </Style>
+        <Style x:Key="Section" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource PanelSub}"/>
+            <Setter Property="Margin" Value="4,0,0,6"/>
+        </Style>
+        <!-- Güç modu: üç parçalı seçici -->
+        <Style x:Key="Segment" TargetType="RadioButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource PanelFg}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" CornerRadius="9" Padding="4,5" Background="Transparent" Margin="2">
+                            <ContentPresenter HorizontalAlignment="Center" TextElement.FontSize="11.5"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource Subtle}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="White"/>
+                                <Setter Property="Foreground" Value="#FF1D1D1F"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid x:Name="Root" Background="#01000000">
+        <StackPanel Margin="14">
+            <!-- Başlık: yüzde + pil çizimi -->
+            <Grid Margin="4,0,4,2">
+                <StackPanel>
+                    <TextBlock Text="Pil" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="StateText" Style="{StaticResource Sub}" Margin="0,2,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="PercentText" HorizontalAlignment="Right" FontSize="26" FontWeight="SemiBold"
+                           FontFamily="{StaticResource UiDisplay}" VerticalAlignment="Center"/>
+            </Grid>
+            <Grid Height="14" Margin="4,10,4,14">
+                <Border CornerRadius="7" Background="{DynamicResource Subtle}"/>
+                <Border x:Name="Level" CornerRadius="7" HorizontalAlignment="Left" Background="#FF34C759" Width="0"/>
+            </Grid>
+
+            <!-- Enerji tasarrufu -->
+            <Border Style="{StaticResource Tile}" Padding="10">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <ToggleButton x:Name="SaverToggle" Style="{StaticResource CircleToggle}" Click="Saver_Click">
+                        <TextBlock Text="&#xEBB4;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                    </ToggleButton>
+                    <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="Enerji Tasarrufu" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="SaverText" Style="{StaticResource Sub}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Güç modu -->
+            <Border Style="{StaticResource Tile}" Padding="10" Margin="0,10,0,0">
+                <StackPanel>
+                    <TextBlock Text="Güç Modu" Style="{StaticResource Section}"/>
+                    <Border CornerRadius="11" Background="{DynamicResource Subtle}">
+                        <UniformGrid Columns="3">
+                            <RadioButton x:Name="ModeEff" Style="{StaticResource Segment}" GroupName="mode" Content="Verimli" Checked="Mode_Checked"/>
+                            <RadioButton x:Name="ModeBal" Style="{StaticResource Segment}" GroupName="mode" Content="Dengeli" Checked="Mode_Checked"/>
+                            <RadioButton x:Name="ModePerf" Style="{StaticResource Segment}" GroupName="mode" Content="Performans" Checked="Mode_Checked"/>
+                        </UniformGrid>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- Ayrıntılar -->
+            <Border Style="{StaticResource Tile}" Padding="10" Margin="0,10,0,0">
+                <StackPanel>
+                    <TextBlock Text="Ayrıntılar" Style="{StaticResource Section}"/>
+                    <Grid Margin="4,0">
+                        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                        <TextBlock Text="Pil sağlığı" Margin="0,2"/>
+                        <TextBlock x:Name="HealthText" Grid.Column="1" Text="—" Style="{StaticResource Sub}" FontSize="13" Margin="0,2"/>
+                        <TextBlock Grid.Row="1" Text="Şarj döngüsü" Margin="0,2"/>
+                        <TextBlock x:Name="CyclesText" Grid.Row="1" Grid.Column="1" Text="—" Style="{StaticResource Sub}" FontSize="13" Margin="0,2"/>
+                        <TextBlock Grid.Row="2" Text="Anlık güç" Margin="0,2"/>
+                        <TextBlock x:Name="WattsText" Grid.Row="2" Grid.Column="1" Text="—" Style="{StaticResource Sub}" FontSize="13" Margin="0,2"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Çok enerji kullananlar -->
+            <Border Style="{StaticResource Tile}" Padding="10" Margin="0,10,0,0">
+                <StackPanel>
+                    <TextBlock Text="Önemli Miktarda Enerji Kullanan Uygulamalar" Style="{StaticResource Section}" TextWrapping="Wrap"/>
+                    <StackPanel x:Name="EnergyApps" Margin="4,0">
+                        <TextBlock x:Name="EnergyState" Text="Ölçülüyor…" Style="{StaticResource Sub}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Button Style="{StaticResource PlainButton}" Padding="8,6" Margin="0,8,0,0" Click="Settings_Click">
+                <TextBlock Text="Pil Ayarları…"/>
+            </Button>
+        </StackPanel>
+    </Grid>
+</Window>

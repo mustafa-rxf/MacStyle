@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+publish/
+dist/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# Local-only files
+scripts/*.cs
+scripts/pil-optimize.ps1
+scripts/tema-uygula.ps1
+assets/icon.png

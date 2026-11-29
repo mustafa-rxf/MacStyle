@@ -1,0 +1,111 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace MacStyle;
+
+public sealed class PinnedApp
+{
+    public string Name { get; set; } = "";
+    /// <summary>Açılacak şey: exe/lnk yolu, klasör, "ms-settings:" gibi URI veya "shell:AppsFolder\AUMID".</summary>
+    public string Launch { get; set; } = "";
+    /// <summary>Çalışan pencereleri eşleştirmek için kimlik: exe yolu ya da "aumid:..."</summary>
+    public string? Id { get; set; }
+}
+
+public sealed class WidgetConfig
+{
+    public string Type { get; set; } = "Clock";
+    public double X { get; set; }
+    public double Y { get; set; }
+    public string? Text { get; set; }
+}
+
+public sealed class Config
+{
+    public int IconSize { get; set; } = 40;
+    public double Magnification { get; set; } = 1.25;
+    public bool HideWindowsTaskbar { get; set; } = true;
+    /// <summary>Alt+Tab yerine macOS tarzı uygulama değiştirici.</summary>
+    public bool MacAltTab { get; set; } = true;
+    /// <summary>Pencere yapıştırma kapatma + serbest masaüstü simgeleri bir kez uygulandı mı?</summary>
+    public bool MacTweaksApplied { get; set; }
+    /// <summary>Dock gizli durur, fare ekranın alt kenarına gelince çıkar (macOS "Dock'u otomatik gizle").</summary>
+    public bool DockAutoHide { get; set; } = true;
+    /// <summary>Otomatik gizleme kapalıyken: büyütülmüş pencereler Dock'un üstünde bitsin mi?</summary>
+    public bool ReserveDockSpace { get; set; } = false;
+    /// <summary>Bulanık (buzlu cam) arka plan. Enerji tasarrufu açılınca otomatik kapanır.</summary>
+    public bool Translucent { get; set; } = true;
+    public bool ShowBatteryPercent { get; set; } = true;
+    public string ClockFormat { get; set; } = "ddd d MMM  HH:mm";
+    public List<PinnedApp> Pinned { get; set; } = new();
+    /// <summary>Masaüstü widget'ları (tür + konum).</summary>
+    public List<WidgetConfig> Widgets { get; set; } = new();
+
+    [JsonIgnore] public static string Dir { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MacStyle");
+    [JsonIgnore] public static string FilePath => Path.Combine(Dir, "config.json");
+
+    static readonly JsonSerializerOptions Json = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static Config Load()
+    {
+        Directory.CreateDirectory(Dir);
+        try
+        {
+            if (File.Exists(FilePath))
+                return JsonSerializer.Deserialize<Config>(File.ReadAllText(FilePath), Json) ?? Defaults();
+        }
+        catch (Exception ex) { App.Log(ex); }
+        var c = Defaults();
+        c.Save();
+        return c;
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+        }
+        catch (Exception ex) { App.Log(ex); }
+    }
+
+    static Config Defaults()
+    {
+        var c = new Config();
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+        void Exe(string name, params string[] candidates)
+        {
+            foreach (var p in candidates)
+                if (File.Exists(p)) { c.Pinned.Add(new PinnedApp { Name = name, Launch = p, Id = p }); return; }
+        }
+        void Packaged(string name, string aumid, string? launch = null)
+        {
+            if (!IconLoader.ShellItemExists(@"shell:AppsFolder\" + aumid)) return;
+            c.Pinned.Add(new PinnedApp { Name = name, Launch = launch ?? @"shell:AppsFolder\" + aumid, Id = "aumid:" + aumid });
+        }
+
+        Exe("Dosya Gezgini", Path.Combine(win, "explorer.exe"));
+        Exe("Microsoft Edge", Path.Combine(pf86, @"Microsoft\Edge\Application\msedge.exe"), Path.Combine(pf, @"Microsoft\Edge\Application\msedge.exe"));
+        Exe("Google Chrome", Path.Combine(pf, @"Google\Chrome\Application\chrome.exe"), Path.Combine(local, @"Google\Chrome\Application\chrome.exe"));
+        Exe("Firefox", Path.Combine(pf, @"Mozilla Firefox\firefox.exe"));
+        Exe("Brave", Path.Combine(pf, @"BraveSoftware\Brave-Browser\Application\brave.exe"));
+        Exe("Visual Studio Code", Path.Combine(local, @"Programs\Microsoft VS Code\Code.exe"), Path.Combine(pf, @"Microsoft VS Code\Code.exe"));
+        Exe("Spotify", Path.Combine(roaming, @"Spotify\Spotify.exe"));
+        Packaged("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App");
+        Packaged("Hesap Makinesi", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
+        Packaged("Ayarlar", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel", "ms-settings:");
+        return c;
+    }
+}

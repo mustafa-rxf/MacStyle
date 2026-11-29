@@ -1,0 +1,212 @@
+using System.Windows;
+using Microsoft.Win32;
+
+namespace MacStyle;
+
+public partial class App : Application
+{
+    Mutex? mutex;
+    MenuBarWindow? bar;
+    DockWindow? dock;
+    bool cleanedUp;
+
+    public static Config Config { get; private set; } = null!;
+    internal static ForegroundTracker Foreground { get; } = new();
+
+    /// <summary>Windows "Enerji tasarrufu" açık mı? Açıkken bulanıklık kapatılır.</summary>
+    public static bool EnergySaver { get; private set; }
+    public static event Action? EnergySaverChanged;
+    static readonly System.Diagnostics.Stopwatch perfClock = System.Diagnostics.Stopwatch.StartNew();
+    /// <summary>Geliştirme: MACSTYLE_PERF ortam değişkeni varsa süre ölçümlerini yazar.</summary>
+    public static readonly bool PerfOn = Environment.GetEnvironmentVariable("MACSTYLE_PERF") != null;
+    public static void Perf(string what)
+    {
+        if (!PerfOn) return;
+        try { File.AppendAllText(Path.Combine(MacStyle.Config.Dir, "perf.log"), $"{perfClock.ElapsedMilliseconds,7} ms  {what}\n"); } catch { }
+    }
+
+    /// <summary>Durumu doğrudan Windows'tan okur (bildirimdeki değere güvenmek yerine).</summary>
+    public static void RefreshEnergySaver()
+    {
+        bool on;
+        try { on = global::Windows.System.Power.PowerManager.EnergySaverStatus == global::Windows.System.Power.EnergySaverStatus.On; }
+        catch { return; }
+        SetEnergySaver(on);
+    }
+
+    public static void SetEnergySaver(bool on)
+    {
+        if (EnergySaver == on) return;
+        EnergySaver = on;
+        EnergySaverChanged?.Invoke();
+    }
+
+    public static bool UseTranslucency => Config.Translucent; // cam sadece açılışta bir kez hesaplanır, tasarrufta da açık kalır
+
+    public static void RefreshAppearance() => EnergySaverChanged?.Invoke();
+
+    /// <summary>Tam ekran uygulama (oyun, video) açıldı/kapandı.</summary>
+    public static event Action<bool>? FullscreenChanged;
+    /// <summary>Menü çubuğunun dakika saatinden (ek zamanlayıcı yok; ekran kapalıyken durur).</summary>
+    public static event Action? MinuteTick;
+    public static void RaiseMinute() => MinuteTick?.Invoke();
+    /// <summary>Pil/şarj durumu değişti (Windows güç bildiriminden).</summary>
+    public static event Action? PowerChanged;
+    public static void RaisePower() => PowerChanged?.Invoke();
+    public static void RaiseFullscreen(bool fs) => FullscreenChanged?.Invoke(fs);
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        // Geliştirme: panelleri ekran dışında açıp PNG'ye kaydeder (kullanıcının ekranına dokunmadan test).
+        if (e.Args.Length == 2 && e.Args[0] == "--snapshot") { _ = Snapshot.Run(e.Args[1]); return; }
+        // Geliştirme: panelleri gerçek ekranda (odak almadan) açıp bulanıklıkla birlikte ekran görüntüsünü kaydeder.
+        if (e.Args.Length == 2 && e.Args[0] == "--live") { _ = Snapshot.Live(e.Args[1]); return; }
+        if (e.Args.Length == 2 && e.Args[0] == "--diag")
+        {
+            try { File.WriteAllText(e.Args[1], SystemTweaks.Diagnose()); } catch (Exception ex) { File.WriteAllText(e.Args[1], ex.ToString()); }
+            Shutdown(); return;
+        }
+        if (e.Args.Length == 2 && e.Args[0] == "--switchtest") { _ = Snapshot.SwitchTest(e.Args[1]); return; }
+
+        // Kurulum/kaldırma: çalışan kopyayı kapatır, görev çubuğunu geri getirir (--uninstall: otomatik başlatmayı da siler)
+        if (e.Args.Length >= 1 && e.Args[0] == "--quit")
+        {
+            QuitOthers();
+            if (e.Args.Contains("--uninstall")) { try { AutoStart = false; } catch { } }
+            Shutdown(); return;
+        }
+
+        mutex = new Mutex(true, @"Local\MacStyle.SingleInstance", out bool created);
+        if (!created) { Shutdown(); return; }
+
+        base.OnStartup(e);
+        DispatcherUnhandledException += (_, a) => { Log(a.Exception); a.Handled = true; };
+        AppDomain.CurrentDomain.UnhandledException += (_, a) => { Log(a.ExceptionObject as Exception); TaskbarHider.Restore(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => TaskbarHider.Restore();
+        SessionEnding += (_, _) => Cleanup();
+
+        Config = Config.Load();
+        double icon = Math.Clamp(Config.IconSize, 24, 96);
+        Resources["IconSize"] = icon;
+        Resources["ItemWidth"] = icon + 8;
+        Resources["DockHeight"] = icon + 17;
+        Resources["SeparatorHeight"] = icon * 0.75;
+
+        if (Config.HideWindowsTaskbar) TaskbarHider.Hide();
+
+        Foreground.Start();
+        if (Config.MacAltTab) AppSwitcher.Start();
+        if (!Config.MacTweaksApplied)
+        {
+            // macOS gibi: pencereler ekranı bölmesin, masaüstü simgeleri istenen yere konabilsin (menüden geri açılabilir)
+            try { SystemTweaks.SnapEnabled = false; SystemTweaks.SetDesktopGrid(false); } catch (Exception ex) { Log(ex); }
+            Config.MacTweaksApplied = true;
+            Config.Save();
+        }
+
+        // Tüm sağ tık / sistem menüleri: başka bir yere (masaüstü, başka uygulama) tıklanınca kapansın.
+        EventManager.RegisterClassHandler(typeof(System.Windows.Controls.ContextMenu), System.Windows.Controls.ContextMenu.OpenedEvent,
+            new RoutedEventHandler((s, _) =>
+            {
+                var m = (System.Windows.Controls.ContextMenu)s;
+                var stop = OutsideClick.Add(OutsideClick.IsOwn, () => m.IsOpen = false);
+                RoutedEventHandler? closed = null;
+                closed = (_, _) => { stop(); m.Closed -= closed; };
+                m.Closed += closed;
+            }));
+        DebugStats.Start();
+        if (PerfOn) { using var pr = System.Diagnostics.Process.GetCurrentProcess(); Perf($"mem start: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB"); }
+        RefreshEnergySaver();
+        Perf("bar ctor");
+        bar = new MenuBarWindow();
+        Perf("bar show");
+        bar.Show();
+        Perf("dock ctor");
+        dock = new DockWindow();
+        Perf("dock show");
+        dock.Show();
+        Perf("dock shown");
+        if (PerfOn) { using var pr = System.Diagnostics.Process.GetCurrentProcess(); Perf($"mem bar+dock: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB"); }
+        Widgets.Start();
+        WarmUp();
+    }
+
+    internal static void WarmUp(double delaySeconds = 3)
+    {
+        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(delaySeconds) };
+        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); };
+        t.Start();
+    }
+
+    public void Quit()
+    {
+        Cleanup();
+        Shutdown();
+    }
+
+    public void SetTaskbarHidden(bool hide)
+    {
+        Config.HideWindowsTaskbar = hide;
+        Config.Save();
+        if (hide) TaskbarHider.Hide(); else TaskbarHider.Restore();
+    }
+
+    void Cleanup()
+    {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        PopupPanel.Quitting = true;
+        Foreground.Stop();
+        bar?.Close();
+        dock?.Close();
+        AppSwitcher.Stop();
+        TaskbarHider.Restore();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        Cleanup();
+        mutex?.Dispose();
+        base.OnExit(e);
+    }
+
+    static void QuitOthers()
+    {
+        var me = Environment.ProcessId;
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("MacStyle"))
+        {
+            if (p.Id == me) continue;
+            try { p.Kill(); p.WaitForExit(3000); } catch { }
+        }
+        try { TaskbarHider.ForceRestore(); } catch (Exception ex) { Log(ex); }
+    }
+
+    // ---------------------------------------------------------------- Otomatik başlatma
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    public static bool AutoStart
+    {
+        get
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+            return k?.GetValue("MacStyle") is string;
+        }
+        set
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (value) k.SetValue("MacStyle", $"\"{Environment.ProcessPath}\"");
+            else k.DeleteValue("MacStyle", false);
+        }
+    }
+
+    public static void Log(Exception? ex)
+    {
+        if (ex == null) return;
+        try
+        {
+            Directory.CreateDirectory(Config.Dir);
+            File.AppendAllText(Path.Combine(Config.Dir, "error.log"), $"[{DateTime.Now:u}] {ex}\n\n");
+        }
+        catch { }
+    }
+}
