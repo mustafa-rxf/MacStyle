@@ -29,6 +29,8 @@ public sealed class Config
     public bool HideWindowsTaskbar { get; set; } = true;
     /// <summary>Alt+Tab yerine macOS tarzı uygulama değiştirici.</summary>
     public bool MacAltTab { get; set; } = true;
+    /// <summary>Kilit ekranı resmi = duvar kağıdı, Spotlight ve ipuçları kapalı (bkz. LockScreenStyle).</summary>
+    public bool MacLockScreen { get; set; }
     /// <summary>Pencere yapıştırma kapatma + serbest masaüstü simgeleri bir kez uygulandı mı?</summary>
     public bool MacTweaksApplied { get; set; }
     /// <summary>Dock gizli durur, fare ekranın alt kenarına gelince çıkar (macOS "Dock'u otomatik gizle").</summary>

@@ -69,6 +69,26 @@ public partial class App : Application
         }
         if (e.Args.Length == 2 && e.Args[0] == "--switchtest") { _ = Snapshot.SwitchTest(e.Args[1]); return; }
         // Geliştirme: README görselleri (gerçek arayüz, verilen duvar kağıdının üstünde; ekranda hiçbir şey görünmez)
+        // Geliştirme: menüdeki duvar kağıdı seçimini dener:  --wallpaper <dosya adı>
+        if (e.Args.Length == 2 && e.Args[0] == "--wallpaper")
+        {
+            try { Wallpapers.Apply(e.Args[1]); } catch (Exception ex) { Log(ex); Shutdown(1); return; }
+            Shutdown(0); return;
+        }
+        // Mac tarzı kilit ekranını menüye tıklamadan aç/kapat:  --lockscreen on|off
+        if (e.Args.Length == 2 && e.Args[0] == "--lockscreen")
+        {
+            Config = Config.Load();
+            Dispatcher.BeginInvoke(async () =>
+            {
+                string? error = null;
+                try { error = e.Args[1] == "on" ? await LockScreenStyle.EnableAsync() : await LockScreenStyle.DisableAsync(); }
+                catch (Exception ex) { error = ex.ToString(); }
+                if (error != null) Log(error);
+                Shutdown(error == null ? 0 : 1);
+            });
+            return;
+        }
         // Geliştirme: arama dizinini sorgulayıp sonuçları dosyaya yazar
         if (e.Args.Length == 3 && e.Args[0] == "--searchdump")
         {

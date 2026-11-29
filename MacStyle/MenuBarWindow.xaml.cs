@@ -127,6 +127,13 @@ public partial class MenuBarWindow : Window
         if (DebugStats.Enabled) DebugStats.Hit($"bar msg 0x{msg:X}" + (msg == WM_POWERBROADCAST ? $" w={wParam}" : ""));
         if (appBar != null && appBar.HandleMessage(msg, wParam, lParam)) { handled = true; return IntPtr.Zero; }
 
+        // Duvar kağıdı değişti: widget camı ve (açıksa) kilit ekranı resmi güncellensin
+        if (msg == 0x001A /*WM_SETTINGCHANGE*/ && (int)wParam == 0x0014 /*SPI_SETDESKWALLPAPER*/)
+        {
+            Widgets.RefreshWallpaper();
+            LockScreenStyle.OnWallpaperChanged();
+        }
+
         if (msg == WM_POWERBROADCAST)
         {
             if ((int)wParam == PBT_POWERSETTINGCHANGE)
@@ -327,6 +334,7 @@ public partial class MenuBarWindow : Window
         menu.Items.Add(Item("Sistem Ayarları…", () => Open("ms-settings:")));
         menu.Items.Add(Item("Pil ve Güç…", () => Open("ms-settings:batterysaver")));
         menu.Items.Add(Item("Görev Yöneticisi", () => Open("taskmgr.exe")));
+        menu.Items.Add(Wallpapers.BuildMenu(Item));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Uyku", Sleep));
         menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayar yeniden başlatılsın mı?", () => Run("shutdown.exe", "/r /t 0"))));
@@ -347,9 +355,17 @@ public partial class MenuBarWindow : Window
             App.Config.Translucent = glass.IsChecked; App.Config.Save();
             App.RefreshAppearance();
         };
+        var lockScreen = new MenuItem { Header = "Mac tarzı kilit ekranı", IsCheckable = true, IsChecked = LockScreenStyle.Enabled };
+        lockScreen.Click += async (_, _) =>
+        {
+            bool on = lockScreen.IsChecked;
+            var error = on ? await LockScreenStyle.EnableAsync() : await LockScreenStyle.DisableAsync();
+            if (error != null) Notify(error);
+        };
         sub.Items.Add(auto);
         sub.Items.Add(taskbar);
         sub.Items.Add(glass);
+        sub.Items.Add(lockScreen);
         var snap = new MenuItem { Header = "Pencereleri ekrana yapıştır (bölme)", IsCheckable = true, IsChecked = SystemTweaks.SnapEnabled };
         snap.Click += (_, _) => SystemTweaks.SnapEnabled = snap.IsChecked;
         var grid = new MenuItem { Header = "Masaüstü simgelerini ızgaraya hizala", IsCheckable = true, IsChecked = SystemTweaks.DesktopGrid };
