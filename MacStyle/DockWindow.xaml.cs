@@ -329,6 +329,8 @@ public partial class DockWindow : Window
 
         App.Perf("dock src");
         LoadPinned();
+        SyncTaskbarPins();
+        TaskbarPins.Watch(() => Dispatcher.BeginInvoke(() => { pinSync.Stop(); pinSync.Start(); }));
         App.Perf("dock pinned");
         RefreshRunning();
         App.Perf("dock running");
@@ -415,7 +417,9 @@ public partial class DockWindow : Window
         // Alt kenardaki görünmez tetikleyici: Dock genişliğinde, 2 piksel yüksekliğinde.
         if (edge != null && !fullscreen)
         {
-            int eh = Math.Max(2, (int)Math.Round(1.5 * scale));
+            // Altta ikinci ekran varsa fare sınırdan tek hareketle geçip aşağı ekrana kayar; ince bir şerit
+            // neredeyse hiç yakalanmaz. Bu yüzden o durumda şerit kalın (fare hızla geçse de içine düşer).
+            int eh = (int)Math.Round((screenBelow ? 12 : 3) * scale);
             edge.PlaceAt(xPx, sh - eh, w, eh);
         }
     }
@@ -475,8 +479,8 @@ public partial class DockWindow : Window
             string? exe = p.Id != null && !p.Id.StartsWith("aumid:") ? p.Id : null;
             items.Add(new DockItem
             {
-                Name = p.Name, Launch = p.Launch, Id = p.Id, ExePath = exe, IsPinned = true,
-                Icon = IconLoader.ForApp(p.Id ?? p.Launch, exe, p.Launch, IntPtr.Zero, px),
+                Name = p.Name, Launch = p.Launch, Id = p.Id, ExePath = exe, IsPinned = true, IconFile = p.Icon,
+                Icon = IconLoader.FromImageFile(p.Icon, px) ?? IconLoader.ForApp(p.Id ?? p.Launch, exe, p.Launch, IntPtr.Zero, px),
             });
         }
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
@@ -484,11 +488,64 @@ public partial class DockWindow : Window
 
     IEnumerable<DockItem> AllItems => items.Concat(extras);
 
+    // ---------------------------------------------------------------- Görev çubuğuna sabitlenenler
+    // Explorer kaydı art arda birkaç kez yazar: son değişiklikten kısa süre sonra bir kez oku.
+    DispatcherTimer? pinSyncTimer;
+    DispatcherTimer pinSync => pinSyncTimer ??= MakePinSync();
+    DispatcherTimer MakePinSync()
+    {
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        t.Tick += (_, _) => { t.Stop(); SyncTaskbarPins(); };
+        return t;
+    }
+
+    /// <summary>
+    /// Windows görev çubuğuna sabitlenmiş her uygulama Dock'ta da sabitli olsun. Her öğe bir kez eklenir;
+    /// kullanıcı Dock'tan çıkarırsa (görev çubuğunda dursa bile) geri eklenmez.
+    /// </summary>
+    void SyncTaskbarPins()
+    {
+        List<TaskbarPins.Pin> pins;
+        try { pins = TaskbarPins.Read(); }
+        catch (Exception ex) { App.Log(ex); return; }
+
+        var seen = App.Config.TaskbarPinsSeen ??= new();
+        int px = (int)IconPx;
+        bool changed = false;
+        foreach (var pin in pins)
+        {
+            if (seen.Contains(pin.Key, StringComparer.OrdinalIgnoreCase)) continue;
+            seen.Add(pin.Key);
+            changed = true;
+            var p = pin.App;
+            var existing = AllItems.FirstOrDefault(i => !i.IsTrash &&
+                (string.Equals(i.Id, p.Id, StringComparison.OrdinalIgnoreCase) || string.Equals(i.Launch, p.Launch, StringComparison.OrdinalIgnoreCase)));
+            if (existing != null)
+            {
+                if (!existing.IsPinned) { existing.IsPinned = true; extras.Remove(existing); items.Add(existing); }
+                continue;
+            }
+            string? exe = p.Id != null && !p.Id.StartsWith("aumid:") && p.Id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p.Id : null;
+            items.Add(new DockItem
+            {
+                Name = p.Name, Launch = p.Launch, Id = p.Id, ExePath = exe, IsPinned = true, IconFile = p.Icon,
+                Icon = IconLoader.FromImageFile(p.Icon, px) ?? IconLoader.ForApp(p.Id ?? p.Launch, exe, p.Launch, IntPtr.Zero, px)
+                       ?? IconLoader.ForPath(p.Launch, px),
+            });
+        }
+        if (!changed) return;
+        SavePinned();
+        if (hwnd == IntPtr.Zero) return; // ilk yüklemede: çalışanlar/yerleşim birazdan zaten hesaplanıyor
+        frequentAt = DateTime.MinValue;
+        RefreshRunning();
+        Place();
+    }
+
     void ReloadIcons()
     {
         int px = (int)IconPx;
         foreach (var it in AllItems)
-            it.Icon = IconLoader.ForApp(it.Id ?? it.Launch ?? it.Name, it.ExePath, it.Launch, it.Windows.FirstOrDefault(), px) ?? it.Icon;
+            it.Icon = IconLoader.FromImageFile(it.IconFile, px) ?? IconLoader.ForApp(it.Id ?? it.Launch ?? it.Name, it.ExePath, it.Launch, it.Windows.FirstOrDefault(), px) ?? it.Icon;
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
     }
 
@@ -884,7 +941,7 @@ public partial class DockWindow : Window
     void SavePinned()
     {
         App.Config.Pinned = items.Where(i => i.IsPinned)
-            .Select(i => new PinnedApp { Name = i.Name, Launch = i.Launch ?? "", Id = i.Id })
+            .Select(i => new PinnedApp { Name = i.Name, Launch = i.Launch ?? "", Id = i.Id, Icon = i.IconFile })
             .ToList();
         App.Config.Save();
     }

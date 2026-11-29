@@ -19,6 +19,8 @@ public sealed class DockItem : INotifyPropertyChanged
     public string? ExePath { get; set; }
     /// <summary>Tıklanınca açılacak hedef.</summary>
     public string? Launch { get; set; }
+    /// <summary>Özel simge dosyası (varsa).</summary>
+    public string? IconFile { get; set; }
     public bool IsPinned { get; set; }
     public bool IsTrash { get; init; }
     public List<IntPtr> Windows { get; } = new();

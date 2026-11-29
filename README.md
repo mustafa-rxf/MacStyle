@@ -28,9 +28,9 @@
   - **Calendar and clock.**
   - **Search:** a Spotlight-style launcher for apps (including Steam games), settings, quick math, files and the web.
 - **Dock.**
-  - Pinned apps, running-app indicators and frequently used apps.
+  - Pinned apps, running-app indicators and frequently used apps. Everything pinned to the Windows taskbar (including Store apps and Edge sites) is pinned to the Dock as well.
   - Smooth magnification and launch bounce.
-  - Appears when you are on the desktop and slides away as soon as an app opens. Bring it back by moving the pointer to the bottom edge.
+  - Appears when you are on the desktop and slides away as soon as an app opens. Bring it back by moving the pointer to the bottom edge (a wider trigger zone is used when a second screen sits below).
   - Works on stacked dual screens such as the ASUS Zenbook Duo: the Dock never leaks onto the second screen.
 - **Liquid Glass.** Panels refract and blur what is behind them, with light-catching edges. The glass is computed once when a panel opens, so it costs nothing at rest.
 - **Mac-style Alt+Tab** app switcher.

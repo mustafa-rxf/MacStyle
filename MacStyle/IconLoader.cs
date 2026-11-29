@@ -32,6 +32,27 @@ internal static class IconLoader
         return img;
     }
 
+    /// <summary>PNG/ICO gibi bir resim dosyasından simge.</summary>
+    public static ImageSource? FromImageFile(string? path, int px)
+    {
+        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+        string key = path + "|img|" + px;
+        if (cache.TryGetValue(key, out var img)) return img;
+        try
+        {
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.UriSource = new Uri(path);
+            bmp.DecodePixelWidth = px;
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.EndInit();
+            bmp.Freeze();
+            cache[key] = bmp;
+            return bmp;
+        }
+        catch (Exception ex) { App.Log(ex); return null; }
+    }
+
     public static ImageSource? ForPath(string path, int px)
     {
         string key = path + "|" + px;

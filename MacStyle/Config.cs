@@ -10,6 +10,8 @@ public sealed class PinnedApp
     public string Launch { get; set; } = "";
     /// <summary>Çalışan pencereleri eşleştirmek için kimlik: exe yolu ya da "aumid:..."</summary>
     public string? Id { get; set; }
+    /// <summary>Özel simge dosyası (ör. Edge'e sabitlenmiş sitenin simgesi).</summary>
+    public string? Icon { get; set; }
 }
 
 public sealed class WidgetConfig
@@ -40,6 +42,8 @@ public sealed class Config
     public bool ShowBatteryPercent { get; set; } = true;
     public string ClockFormat { get; set; } = "ddd d MMM  HH:mm";
     public List<PinnedApp> Pinned { get; set; } = new();
+    /// <summary>Dock'a bir kez eklenmiş görev çubuğu sabitlemeleri (Dock'tan çıkarılan geri eklenmesin).</summary>
+    public List<string> TaskbarPinsSeen { get; set; } = new();
     /// <summary>Masaüstü widget'ları (tür + konum).</summary>
     public List<WidgetConfig> Widgets { get; set; } = new();
 
