@@ -35,6 +35,8 @@ public sealed class Config
     public bool ReserveDockSpace { get; set; } = false;
     /// <summary>Bulanık (buzlu cam) arka plan. Enerji tasarrufu açılınca otomatik kapanır.</summary>
     public bool Translucent { get; set; } = true;
+    /// <summary>GitHub'da yeni sürüm çıkınca kendini güncellesin.</summary>
+    public bool AutoUpdate { get; set; } = true;
     public bool ShowBatteryPercent { get; set; } = true;
     public string ClockFormat { get; set; } = "ddd d MMM  HH:mm";
     public List<PinnedApp> Pinned { get; set; } = new();
@@ -68,6 +70,7 @@ public sealed class Config
 
     public void Save()
     {
+        if (Showcase.Active) return; // README görselleri üretilirken kullanıcının ayarlarına dokunma
         try
         {
             Directory.CreateDirectory(Dir);

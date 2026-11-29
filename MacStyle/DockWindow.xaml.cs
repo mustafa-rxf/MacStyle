@@ -39,6 +39,9 @@ public partial class DockWindow : Window
     readonly DispatcherTimer hideDelay = new() { Interval = TimeSpan.FromMilliseconds(700) };
     EdgeTrigger? edge;
     int openMenus;
+    // Pencere küçültülünce/kapanınca: Windows'un animasyonu bitsin, sonra masaüstü göründüyse Dock çıksın
+    readonly DispatcherTimer desktopCheck = new() { Interval = TimeSpan.FromMilliseconds(260) };
+    bool fadeHide;
     bool fullscreen;
     int xPx, yShownPx, yHiddenPx;
 
@@ -54,6 +57,7 @@ public partial class DockWindow : Window
         refreshLate.Tick += (_, _) => { refreshLate.Stop(); RefreshRunning(); };
 
         hideDelay.Tick += (_, _) => { hideDelay.Stop(); TryHide(); };
+        desktopCheck.Tick += (_, _) => { desktopCheck.Stop(); if (AutoHide && !fullscreen && DesktopVisible()) ShowDock(); };
         MouseEnter += (_, _) => hideDelay.Stop();
         MouseLeave += (_, _) => { magnified = false; RelaxIcons(); ScheduleHide(); };
         MouseMove += Dock_MouseMove;
@@ -84,6 +88,7 @@ public partial class DockWindow : Window
 
     void TryHide()
     {
+        if (Showcase.Active) return;
         if (!AutoHide || IsMouseOver || openMenus > 0 || IsDesktopForeground()) return;
         // Fare alt kenarda Dock'un hizasında duruyorsa henüz gizleme; kısa süre sonra tekrar bak.
         if (CursorInDockZone()) { hideDelay.Stop(); hideDelay.Start(); return; }
@@ -98,18 +103,64 @@ public partial class DockWindow : Window
         return p.X >= xPx && p.X <= xPx + lastWidthPx && p.Y >= yShownPx && p.Y <= sh;
     }
 
-    static bool IsDesktopForeground()
+    static bool IsDesktopWindow(IntPtr h) => ClassName(h) is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+
+    /// <summary>
+    /// Masaüstü mü önde: öndeki pencere masaüstü/görev çubuğu, hiç yok ya da küçültülmüş
+    /// (son pencere küçültülünce ya da kapanınca Windows böyle bırakır).
+    /// </summary>
+    static bool DesktopVisible()
     {
         var fg = GetForegroundWindow();
-        return fg != IntPtr.Zero && ClassName(fg) is "Progman" or "WorkerW";
+        if (fg != IntPtr.Zero && WindowTracker.IsOwn(fg)) fg = App.Foreground.LastExternal; // panelimiz önde: arkasındakine bak
+        return fg == IntPtr.Zero || IsDesktopWindow(fg) || IsIconic(fg) || !IsWindowVisible(fg);
+    }
+
+    static bool IsDesktopForeground() => DesktopVisible();
+
+    void CheckDesktopSoon()
+    {
+        if (!AutoHide) return;
+        desktopCheck.Stop();
+        desktopCheck.Start();
     }
 
     void OnForegroundChanged(IntPtr fg)
     {
         if (!AutoHide) return;
-        // Masaüstüne geçilince (tüm pencereler küçültülmüş/kapalı) Dock görünsün — macOS'taki gibi.
-        if (ClassName(fg) is "Progman" or "WorkerW") ShowDock();
-        else if (reveal > 0 && !IsMouseOver) ScheduleHide();
+        // Masaüstüne geçilince Dock çıksın (pencere animasyonu bitince, arkasını doğru kopyalamak için)
+        if (IsDesktopWindow(fg) || IsIconic(fg)) { CheckDesktopSoon(); return; }
+        // Bir uygulama açıldı ya da öne geldi: Dock hemen çekilsin
+        desktopCheck.Stop();
+        if (openMenus == 0 && revealTarget > 0) HideNow();
+    }
+
+    /// <summary>
+    /// Uygulama öne gelince Dock kısa sürede kayarak ve solarak çekilir. Camı masaüstü görünürken
+    /// hesaplandığı için yeni açılan uygulamanın üstünde masaüstünün renkleri kalmasın.
+    /// </summary>
+    void HideNow()
+    {
+        if (Showcase.Active) return;
+        hideDelay.Stop();
+        fadeHide = true;
+        AnimateTo(0, fast: true);
+    }
+
+    /// <summary>README görselleri: Dock'u tamamen görünür yerine koyar.</summary>
+    internal void ShowcaseReveal()
+    {
+        hideDelay.Stop();
+        reveal = revealTarget = 1;
+        slideActive = false;
+        Place();
+        CaptureBackdrop();
+        MoveToReveal();
+    }
+
+    void SetFade(double opacity)
+    {
+        if (Content is UIElement root && Math.Abs(root.Opacity - opacity) > 0.001) root.Opacity = opacity;
     }
 
     void OnFullscreenChanged(bool fs)
@@ -119,17 +170,18 @@ public partial class DockWindow : Window
         else { edge?.Show(); Place(); if (!AutoHide) AnimateTo(1); }
     }
 
-    void AnimateTo(double target)
+    void AnimateTo(double target, bool fast = false)
     {
+        if (target > 0 && fadeHide) { fadeHide = false; SetFade(1); }
         // Gizliyken açılıyor: arkasını şimdi (Dock ekranda değilken) kopyala
         if (target > 0 && reveal < 0.001 && revealTarget < 0.001) CaptureBackdrop();
-        if (Math.Abs(revealTarget - target) < 0.001 && slideActive) return;
+        if (Math.Abs(revealTarget - target) < 0.001 && slideActive && !fast) return;
         revealTarget = target;
-        if (Math.Abs(reveal - target) < 0.001) return;
+        if (Math.Abs(reveal - target) < 0.001) { if (fadeHide) { fadeHide = false; SetFade(1); } return; }
         // Zamana bağlı kayma: nereden başlarsa başlasın aynı hızda, ekran yenilemesiyle senkron
         slideFrom = reveal;
         slideStart = TimeSpan.MinValue;
-        slideMs = target > reveal ? 340 : 260;
+        slideMs = target > reveal ? 340 : fast ? 190 : 260;
         slideActive = true;
         EnsureFrames();
     }
@@ -166,8 +218,14 @@ public partial class DockWindow : Window
                 ? 1 - Math.Pow(1 - t, 4)                                   // açılış: hızlı başlayıp yumuşakça yavaşlar
                 : t * t * (3 - 2 * t);                                     // kapanış: yumuşak başla, yumuşak bit
             reveal = slideFrom + (revealTarget - slideFrom) * e2;
+            if (fadeHide) SetFade(Math.Max(0, 1 - t * 1.3)); // kayarken solar, sonuna doğru tamamen kaybolur
             MoveToReveal();
-            if (t >= 1) { reveal = revealTarget; slideActive = false; } else busy = true;
+            if (t >= 1)
+            {
+                reveal = revealTarget; slideActive = false;
+                if (fadeHide && reveal < 0.001) { fadeHide = false; SetFade(1); } // ekran dışında: bir sonraki açılış için
+            }
+            else busy = true;
         }
 
         if (iconTargets.Count > 0) busy |= StepIcons(dt);
@@ -261,7 +319,7 @@ public partial class DockWindow : Window
         if (Reserve) appBar.Register();
         appBar.PositionChanged += Place;
 
-        if (AutoHide)
+        if (AutoHide && !Showcase.Active)
         {
             edge = new EdgeTrigger();
             edge.MouseEnter += (_, _) => ShowDock();
@@ -388,6 +446,9 @@ public partial class DockWindow : Window
         if (msg == shellHookMsg)
         {
             int code = (int)wParam & 0x7FFF;
+            // Pencere kapandı (2), küçültüldü/büyütüldü (5) ya da "hiçbir şey" öne geçti (4, pencere yok): masaüstü göründü mü?
+            if (code is HSHELL_WINDOWDESTROYED or 5 /*HSHELL_GETMINRECT*/ || code == 4 /*HSHELL_WINDOWACTIVATED*/ && lParam == IntPtr.Zero)
+                CheckDesktopSoon();
             if (code is HSHELL_WINDOWCREATED or HSHELL_WINDOWDESTROYED or HSHELL_WINDOWREPLACED)
             {
                 refreshSoon.Stop(); refreshSoon.Start();

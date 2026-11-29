@@ -82,6 +82,8 @@ internal sealed class Backdrop
     /// </summary>
     public static Backdrop? FromWallpaper()
     {
+        if (FakeScreen != null)
+            return Capture(0, 0, Native.GetSystemMetrics(Native.SM_CXSCREEN), Native.GetSystemMetrics(Native.SM_CYSCREEN), Tone.Auto, 3);
         try
         {
             var sb = new System.Text.StringBuilder(520);
@@ -370,8 +372,25 @@ internal sealed class Backdrop
     [StructLayout(LayoutKind.Sequential)]
     struct BMI { public int Size, Width, Height; public short Planes, Bits; public int Compression, SizeImage, XPpm, YPpm, ClrUsed, ClrImportant; }
 
+    /// <summary>README görselleri: ekran yerine bu görüntüden (fiziksel piksel, BGRA) kopyala.</summary>
+    internal static (byte[] Px, int W, int H)? FakeScreen;
+
     static byte[]? Grab(int x, int y, int w, int h, int tw, int th)
     {
+        if (FakeScreen is { } fs)
+        {
+            var o = new byte[tw * th * 4];
+            for (int ty = 0; ty < th; ty++)
+            {
+                int sy = Math.Clamp(y + (int)((ty + 0.5) * h / th), 0, fs.H - 1);
+                for (int tx = 0; tx < tw; tx++)
+                {
+                    int sx = Math.Clamp(x + (int)((tx + 0.5) * w / tw), 0, fs.W - 1);
+                    Buffer.BlockCopy(fs.Px, (sy * fs.W + sx) * 4, o, (ty * tw + tx) * 4, 4);
+                }
+            }
+            return o;
+        }
         IntPtr screen = GetDC(IntPtr.Zero), mem = IntPtr.Zero, bmp = IntPtr.Zero;
         try
         {

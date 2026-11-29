@@ -13,6 +13,10 @@
   <a href="../../releases/latest"><b>Download the installer</b></a>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/hero.jpg" alt="MacStyle desktop with the menu bar, Control Center, desktop widgets and the Dock">
+</p>
+
 ---
 
 ## Features
@@ -22,17 +26,28 @@
   - **Wi-Fi menu:** an on/off switch, the network list, password entry, and connect/success/wrong-password animations.
   - **Battery panel:** charge, time remaining, power mode and Energy Saver.
   - **Calendar and clock.**
-  - **Search:** a Spotlight-style app launcher.
+  - **Search:** a Spotlight-style launcher for apps (including Steam games), settings, quick math, files and the web.
 - **Dock.**
   - Pinned apps, running-app indicators and frequently used apps.
   - Smooth magnification and launch bounce.
-  - Auto-hides and slides back in from the bottom edge.
+  - Appears when you are on the desktop and slides away as soon as an app opens. Bring it back by moving the pointer to the bottom edge.
   - Works on stacked dual screens such as the ASUS Zenbook Duo: the Dock never leaks onto the second screen.
 - **Liquid Glass.** Panels refract and blur what is behind them, with light-catching edges. The glass is computed once when a panel opens, so it costs nothing at rest.
 - **Mac-style Alt+Tab** app switcher.
 - **Desktop widgets:** clock, calendar, battery and notes, freely placed.
 - **Hides the Windows taskbar** while running. The taskbar is restored on exit, on crash recovery and on uninstall.
 - **Optional system tweaks:** Snap layouts on/off and free desktop icon placement.
+- **Automatic updates** from GitHub Releases. New versions download in the background, are checked against their SHA-256 digest and install silently while you are away from the keyboard.
+
+## Screenshots
+
+| Wi-Fi menu | Battery | Calendar |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/wifi.jpg" alt="Wi-Fi menu with an on/off switch and nearby networks"> | <img src="docs/screenshots/battery.jpg" alt="Battery panel with power mode, battery health and energy use"> | <img src="docs/screenshots/calendar.jpg" alt="Calendar panel with the date and time"> |
+
+| Spotlight-style search | Mac-style Alt+Tab |
+| :---: | :---: |
+| <img src="docs/screenshots/search.jpg" alt="Search panel listing apps, settings, files and web results"> | <img src="docs/screenshots/switcher.jpg" alt="App switcher above the Dock"> |
 
 ## Battery first
 
@@ -43,6 +58,7 @@ MacStyle is designed to sit at **0% CPU when idle**:
 - **Glass blur is computed once per panel open,** never per frame.
 - **Panels are reused.** They are prepared once in the background, so they open instantly without rebuilding.
 - **Lean runtime settings:** workstation, non-concurrent GC with no background PGO, and ReadyToRun code for a fast start.
+- **Update checks piggyback on the clock.** At most one small request an hour, only while the screen is on. GitHub answers "not modified" when nothing changed.
 
 ## Install
 
@@ -59,6 +75,9 @@ MacStyle is designed to sit at **0% CPU when idle**:
 - Snap
 - Alt+Tab
 - Widgets
+- Automatic updates, or check for updates right away
+
+**Updates:** an installed copy updates itself. When a new release appears it is downloaded in the background and installed once the computer has been idle for a couple of minutes, or at the next sign-in. MacStyle restarts by itself, keeping your settings.
 
 **Uninstall:** use *Settings › Apps* as usual. The uninstaller closes MacStyle and brings the Windows taskbar back.
 
@@ -95,7 +114,14 @@ dotnet run --project MacStyle -c Release
 .\build.ps1
 ```
 
-Pushing a tag such as `v1.0.1` makes GitHub Actions build the installer and attach it to a new release.
+Pushing a tag such as `v1.0.2` makes GitHub Actions build the installer and publish a new release. Installed copies pick it up automatically.
+
+The screenshots above are rendered by the app itself on a generated wallpaper. Nothing is shown on screen and sample Wi-Fi names are used:
+
+```powershell
+python tools\showcase-wallpaper.py wall.png 2880 1800   # needs Pillow
+MacStyle\bin\Release\net11.0-windows10.0.22621.0\win-x64\MacStyle.exe --showcase out wall.png
+```
 
 ### Project layout
 
@@ -105,8 +131,11 @@ Pushing a tag such as `v1.0.1` makes GitHub Actions build the installer and atta
 | `MacStyle/Backdrop.cs` | Screen capture, blur and Liquid Glass refraction |
 | `MacStyle/PopupPanel.cs` | Reusable panels: prewarming, open/close animations, outside-click dismiss |
 | `MacStyle/DockWindow.xaml.cs` | Dock: magnification, auto-hide, AppBar |
+| `MacStyle/Updater.cs` | Automatic updates from GitHub Releases |
+| `MacStyle/Showcase.cs` | Renders the README screenshots |
 | `installer/MacStyle.iss` | Inno Setup script |
 | `scripts/` | Optional battery and theme scripts |
+| `tools/` | Wallpaper generator for the screenshots |
 
 ## Disclaimer
 

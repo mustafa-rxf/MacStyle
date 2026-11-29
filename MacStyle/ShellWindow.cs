@@ -11,6 +11,7 @@ internal static class ShellWindow
 {
     public static void Prepare(IntPtr hwnd, bool rounded, bool noActivate = true)
     {
+        if (Showcase.Active) Showcase.Cloak(hwnd); // README görselleri üretilirken pencere ekranda görünmesin
         // Alt+Tab'da görünmesin, (menü çubuğu ve Dock) tıklanınca odağı çalmasın.
         long ex = (long)GetWindowLongPtr(hwnd, GWL_EXSTYLE);
         ex |= WS_EX_TOOLWINDOW;

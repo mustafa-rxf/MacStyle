@@ -85,7 +85,7 @@ public partial class SearchWindow : Window
             }
         }
         catch (Exception ex) { App.Log(ex); }
-        Close();
+        PopupPanel.HideNow(this); // Spotlight gibi: Enter'a basınca hemen kaybolur
     }
 
     static void Start(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });

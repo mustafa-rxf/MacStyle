@@ -66,16 +66,54 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Registry]
 ; Same value the app writes from its own "Start at login" menu item
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "MacStyle"; \
-    ValueData: """{app}\{#AppExe}"""; Tasks: autostart; Flags: uninsdeletevalue
+    ValueData: """{app}\{#AppExe}"""; Tasks: autostart; Flags: uninsdeletevalue; Check: IsFreshInstall
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; Downloaded updates
+Type: filesandordirs; Name: "{localappdata}\MacStyle\updates"
 
 [UninstallRun]
 ; Stop the running app and bring the Windows taskbar back before files are removed
 Filename: "{app}\{#AppExe}"; Parameters: "--quit --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "QuitMacStyle"
 
 [Code]
+var
+  RestartAfterUpdate: Boolean;
+  FreshInstall: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  // The app's auto-updater runs:  MacStyle-Setup.exe /VERYSILENT ... /restart=1
+  RestartAfterUpdate := ExpandConstant('{param:restart|0}') = '1';
+  FreshInstall := not RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{B1A3C997-CC51-4A89-81D2-7527B71307ED}_is1');
+  Result := True;
+end;
+
+// "Start at login" is only written on a fresh install, so an update never re-enables
+// something the user turned off from the app's own menu.
+function IsFreshInstall(): Boolean;
+begin
+  Result := FreshInstall;
+end;
+
+// After an automatic update, start MacStyle again (the new version, or the old one if the update failed).
+procedure DeinitializeSetup();
+var
+  Code: Integer;
+  Exe: String;
+begin
+  if not RestartAfterUpdate then Exit;
+  try
+    Exe := ExpandConstant('{app}\{#AppExe}');
+    if FileExists(Exe) then
+      ExecAsOriginalUser(Exe, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  except
+  end;
+end;
+
 // On upgrade: stop the running copy cleanly (restores the taskbar) so its files can be replaced.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var

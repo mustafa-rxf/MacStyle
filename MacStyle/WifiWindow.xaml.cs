@@ -42,6 +42,7 @@ public partial class WifiWindow : Window
 
     void UpdateStatus()
     {
+        if (Showcase.Active) { Status.Text = Showcase.WifiName; return; }
         try
         {
             var p = NetworkInformation.GetInternetConnectionProfile();

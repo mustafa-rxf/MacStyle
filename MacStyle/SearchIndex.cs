@@ -84,9 +84,21 @@ internal static class SearchIndex
         })
         {
             if (!Directory.Exists(root)) continue;
-            IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories).ToList(); }
-            catch { continue; }
+            // Türkçe Windows'ta Başlat menüsünde erişimi kapalı eski bağlantı klasörleri var ("Programlar" → Programs).
+            // Bunlara çarpınca tüm tarama hata verip HİÇBİR kısayol eklenmiyordu: atla, erişilemeyeni yok say.
+            var opts = new EnumerationOptions
+            {
+                RecurseSubdirectories = true, IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System,
+            };
+            List<string> files;
+            try
+            {
+                files = Directory.EnumerateFiles(root, "*.lnk", opts)
+                    .Concat(Directory.EnumerateFiles(root, "*.url", opts).Where(IsAppUrl)) // Steam/Epic oyunları
+                    .ToList();
+            }
+            catch (Exception ex) { App.Log(ex); continue; }
             foreach (var f in files)
             {
                 var name = Path.GetFileNameWithoutExtension(f);
@@ -125,6 +137,19 @@ internal static class SearchIndex
         catch (Exception ex) { App.Log(ex); }
 
         apps = list;
+    }
+
+    /// <summary>İnternet kısayolu bir uygulamayı mı açıyor (steam://, com.epicgames.launcher:// ...) yoksa web sayfası mı.</summary>
+    static bool IsAppUrl(string file)
+    {
+        try
+        {
+            foreach (var line in File.ReadLines(file))
+                if (line.StartsWith("URL=", StringComparison.OrdinalIgnoreCase))
+                    return !line[4..].StartsWith("http", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { }
+        return false;
     }
 
     public static List<SearchEntry> Query(string text)

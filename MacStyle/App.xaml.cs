@@ -53,7 +53,8 @@ public partial class App : Application
     /// <summary>Pil/şarj durumu değişti (Windows güç bildiriminden).</summary>
     public static event Action? PowerChanged;
     public static void RaisePower() => PowerChanged?.Invoke();
-    public static void RaiseFullscreen(bool fs) => FullscreenChanged?.Invoke(fs);
+    public static bool IsFullscreen { get; private set; }
+    public static void RaiseFullscreen(bool fs) { IsFullscreen = fs; FullscreenChanged?.Invoke(fs); }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -67,6 +68,20 @@ public partial class App : Application
             Shutdown(); return;
         }
         if (e.Args.Length == 2 && e.Args[0] == "--switchtest") { _ = Snapshot.SwitchTest(e.Args[1]); return; }
+        // Geliştirme: README görselleri (gerçek arayüz, verilen duvar kağıdının üstünde; ekranda hiçbir şey görünmez)
+        // Geliştirme: arama dizinini sorgulayıp sonuçları dosyaya yazar
+        if (e.Args.Length == 3 && e.Args[0] == "--searchdump")
+        {
+            Config = Config.Load();
+            try
+            {
+                SearchIndex.EnsureLoaded().Wait();
+                File.WriteAllText(e.Args[2], string.Join("\n", SearchIndex.Query(e.Args[1]).Select(r => $"{r.Kind} | {r.Name} | {Path.GetFileName(r.Launch)}")));
+            }
+            catch (Exception ex) { File.WriteAllText(e.Args[2], ex.ToString()); }
+            Shutdown(); return;
+        }
+        if (e.Args.Length == 3 && e.Args[0] == "--showcase") { _ = Showcase.Run(e.Args[1], e.Args[2]); return; }
 
         // Kurulum/kaldırma: çalışan kopyayı kapatır, görev çubuğunu geri getirir (--uninstall: otomatik başlatmayı da siler)
         if (e.Args.Length >= 1 && e.Args[0] == "--quit")
@@ -78,6 +93,9 @@ public partial class App : Application
 
         mutex = new Mutex(true, @"Local\MacStyle.SingleInstance", out bool created);
         if (!created) { Shutdown(); return; }
+        // Kurulum/güncelleme "kapan" dediğinde düzgünce kapan (görev çubuğu geri gelsin). Bekleme olay tabanlı, polling yok.
+        quitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, QuitSignalName);
+        ThreadPool.RegisterWaitForSingleObject(quitSignal, (_, _) => Dispatcher.BeginInvoke(Quit), null, Timeout.Infinite, true);
 
         base.OnStartup(e);
         DispatcherUnhandledException += (_, a) => { Log(a.Exception); a.Handled = true; };
@@ -134,7 +152,7 @@ public partial class App : Application
     internal static void WarmUp(double delaySeconds = 3)
     {
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(delaySeconds) };
-        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); };
+        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); };
         t.Start();
     }
 
@@ -170,13 +188,21 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    const string QuitSignalName = @"Local\MacStyle.Quit";
+    static EventWaitHandle? quitSignal;
+
+    /// <summary>Çalışan MacStyle'a "kapan" der, kapanmazsa sonlandırır; sonra görev çubuğunu geri getirir.</summary>
     static void QuitOthers()
     {
-        var me = Environment.ProcessId;
-        foreach (var p in System.Diagnostics.Process.GetProcessesByName("MacStyle"))
+        using var me = System.Diagnostics.Process.GetCurrentProcess();
+        var others = System.Diagnostics.Process.GetProcessesByName("MacStyle")
+            .Where(p => p.Id != me.Id && p.SessionId == me.SessionId).ToList();
+        if (others.Count > 0 && EventWaitHandle.TryOpenExisting(QuitSignalName, out var signal))
+            using (signal) signal.Set();
+        foreach (var p in others)
         {
-            if (p.Id == me) continue;
-            try { p.Kill(); p.WaitForExit(3000); } catch { }
+            try { if (!p.WaitForExit(4000)) { p.Kill(); p.WaitForExit(2000); } } catch { }
+            p.Dispose();
         }
         try { TaskbarHider.ForceRestore(); } catch (Exception ex) { Log(ex); }
     }
@@ -197,6 +223,16 @@ public partial class App : Application
             if (value) k.SetValue("MacStyle", $"\"{Environment.ProcessPath}\"");
             else k.DeleteValue("MacStyle", false);
         }
+    }
+
+    public static void Log(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Config.Dir);
+            File.AppendAllText(Path.Combine(Config.Dir, "error.log"), $"[{DateTime.Now:u}] {message}\n\n");
+        }
+        catch { }
     }
 
     public static void Log(Exception? ex)

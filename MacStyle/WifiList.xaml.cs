@@ -27,6 +27,7 @@ public partial class WifiList : UserControl
     /// <summary>Önce önbellekteki ağları gösterir, sonra tarar.</summary>
     public async Task ScanAsync()
     {
+        if (Showcase.Active) { ShowDemo(); return; }
         ScanState.Text = "Taranıyor…";
         WifiHint.Visibility = Visibility.Collapsed;
         try
@@ -106,6 +107,23 @@ public partial class WifiList : UserControl
         Smooth.Resize(ResizeTarget ?? this, ShowNetworkList, 320);
     }
 
+    /// <summary>README görselleri için örnek ağlar (gerçek ağ adları görünmesin).</summary>
+    void ShowDemo()
+    {
+        ScanState.Text = "";
+        WifiHint.Visibility = Visibility.Collapsed;
+        allNetworks = new()
+        {
+            new NetItem { Ssid = Showcase.WifiName, Bars = 4, Secure = true, Connected = true },
+            new NetItem { Ssid = "Studio 5G", Bars = 4, Secure = true },
+            new NetItem { Ssid = "Café Guest", Bars = 3, Secure = false },
+            new NetItem { Ssid = "Library", Bars = 2, Secure = true },
+            new NetItem { Ssid = "Office", Bars = 2, Secure = true },
+            new NetItem { Ssid = "Neighbor 2.4G", Bars = 1, Secure = true },
+        };
+        ShowNetworkList();
+    }
+
     void ShowHint(string text)
     {
         ScanState.Text = "";
@@ -115,7 +133,7 @@ public partial class WifiList : UserControl
 
     async void Network_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.DataContext is not NetItem item || item.Connected || adapter == null) return;
+        if ((sender as FrameworkElement)?.DataContext is not NetItem item || item.Connected || adapter == null || item.Network == null) return;
         PasswordRow.Visibility = Visibility.Collapsed;
         ScanState.Text = "Bağlanıyor…";
         item.State = "Connecting";

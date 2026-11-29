@@ -11,6 +11,8 @@ internal sealed class AppBar
     readonly IntPtr hwnd;
     readonly uint edge;
     bool registered;
+    /// <summary>Tanıtım görüntüsü üretirken: ekranda yer ayırma (kullanıcının pencereleri yerinden oynamasın).</summary>
+    public static bool Disabled;
 
     public uint CallbackMessage { get; }
     public event Action? PositionChanged;
@@ -27,7 +29,7 @@ internal sealed class AppBar
 
     public void Register()
     {
-        if (registered) return;
+        if (registered || Disabled) return;
         var d = Data();
         d.uCallbackMessage = CallbackMessage;
         SHAppBarMessage(ABM_NEW, ref d);
@@ -50,6 +52,7 @@ internal sealed class AppBar
         d.uEdge = edge;
         d.rc = new RECT { Left = 0, Top = 0, Right = sw, Bottom = sh };
         if (edge == ABE_TOP) d.rc.Bottom = thicknessPx; else d.rc.Top = sh - thicknessPx;
+        if (Disabled) return d.rc;
 
         SHAppBarMessage(ABM_QUERYPOS, ref d);
         if (edge == ABE_TOP) d.rc.Bottom = d.rc.Top + thicknessPx; else d.rc.Top = d.rc.Bottom - thicknessPx;

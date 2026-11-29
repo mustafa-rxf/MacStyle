@@ -154,6 +154,13 @@ internal static class PopupPanel
     public static bool Quitting;
 
     /// <summary>Panel her açıldığında (ilk açılış dahil) içeriğini tazelemek için.</summary>
+    /// <summary>Animasyonsuz hemen gizler (ör. Arama'dan uygulama açılınca eski camı yeni pencerenin üstünde kalmasın).</summary>
+    public static void HideNow(Window w)
+    {
+        if (states.TryGetValue(w, out var st)) { if (w.IsVisible) Dismiss(st, animate: false); }
+        else w.Hide();
+    }
+
     public static void OnOpen(Window w, Action refresh)
     {
         if (states.TryGetValue(w, out var st)) st.OnOpen += refresh;

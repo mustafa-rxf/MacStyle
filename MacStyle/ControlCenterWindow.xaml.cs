@@ -18,7 +18,8 @@ public sealed class NetItem : System.ComponentModel.INotifyPropertyChanged
     public int Bars { get; init; }
     public bool Secure { get; init; }
     public bool Connected { get; init; }
-    public required WiFiAvailableNetwork Network { get; init; }
+    /// <summary>Örnek veride (README görselleri) yok.</summary>
+    public WiFiAvailableNetwork? Network { get; init; }
 
     string state = "";
     /// <summary>"" | "Connecting" | "Done" | "Failed" — satırdaki animasyonu sürer.</summary>
@@ -182,11 +183,12 @@ public partial class ControlCenterWindow : Window
             }
             catch { return ""; }
         });
-        WifiSub.Text = text;
+        WifiSub.Text = Showcase.Active ? Showcase.WifiName : text;
     }
 
     void UpdateWifiSubtitle()
     {
+        if (Showcase.Active) { WifiSub.Text = Showcase.WifiName; return; }
         try
         {
             var p = NetworkInformation.GetInternetConnectionProfile();

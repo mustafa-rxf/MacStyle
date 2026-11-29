@@ -370,6 +370,22 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(widgets);
         sub.Items.Add(new Separator());
         sub.Items.Add(Item("Ayar dosyasını aç", () => Open(Config.FilePath)));
+        sub.Items.Add(new Separator());
+        if (Updater.Installed)
+        {
+            var autoUpdate = new MenuItem { Header = "Otomatik güncelle", IsCheckable = true, IsChecked = App.Config.AutoUpdate };
+            autoUpdate.Click += (_, _) => { App.Config.AutoUpdate = autoUpdate.IsChecked; App.Config.Save(); };
+            sub.Items.Add(autoUpdate);
+            if (Updater.Pending is { } pending)
+                sub.Items.Add(Item($"Güncellemeyi Şimdi Kur ({pending.Version.ToString(3)})", Updater.Install));
+            else
+                sub.Items.Add(Item("Güncellemeleri Denetle…", async () =>
+                {
+                    var result = await Updater.CheckAsync(manual: true);
+                    if (result != null) MessageBox.Show(result, "MacStyle", MessageBoxButton.OK, MessageBoxImage.Information);
+                }));
+        }
+        sub.Items.Add(new MenuItem { Header = $"Sürüm {Updater.Current.ToString(3)}" + (Updater.Installed ? "" : " (geliştirme)"), IsEnabled = false });
         sub.Items.Add(Item("MacStyle'dan çık", app.Quit));
         menu.Items.Add(sub);
 
