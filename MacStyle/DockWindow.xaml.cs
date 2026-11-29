@@ -113,7 +113,28 @@ public partial class DockWindow : Window
     {
         var fg = GetForegroundWindow();
         if (fg != IntPtr.Zero && WindowTracker.IsOwn(fg)) fg = App.Foreground.LastExternal; // panelimiz önde: arkasındakine bak
-        return fg == IntPtr.Zero || IsDesktopWindow(fg) || IsIconic(fg) || !IsWindowVisible(fg);
+        return fg == IntPtr.Zero || IsDesktopWindow(fg) || IsIconic(fg) || !IsWindowVisible(fg) || !AppWindowOnPrimary();
+    }
+
+    /// <summary>
+    /// Ana ekranda (Dock'un olduğu ekran) açık, küçültülmemiş bir uygulama penceresi var mı?
+    /// Öndeki pencereye güvenmek yetmiyor: son pencere kapanınca/küçülünce Windows odağı çoğu zaman
+    /// görünmez bir pencerede bırakır ve masaüstüne tıklanana kadar "masaüstü" demez.
+    /// </summary>
+    static bool AppWindowOnPrimary()
+    {
+        int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+        bool found = false;
+        EnumWindows((h, _) =>
+        {
+            if (IsIconic(h) || !WindowTracker.IsTaskbarWindow(h) || WindowTracker.IsOwn(h) || IsDesktopWindow(h)) return true;
+            if (!GetWindowRect(h, out var r)) return true;
+            int w = Math.Min(r.Right, sw) - Math.Max(r.Left, 0), hh = Math.Min(r.Bottom, sh) - Math.Max(r.Top, 0);
+            // Büyütülmüş pencereler kenarlardan birkaç piksel taşar: alttaki ekrandaki pencere sayılmasın
+            if (w > 64 && hh > 64) { found = true; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 
     static bool IsDesktopForeground() => DesktopVisible();
@@ -129,7 +150,7 @@ public partial class DockWindow : Window
     {
         if (!AutoHide) return;
         // Masaüstüne geçilince Dock çıksın (pencere animasyonu bitince, arkasını doğru kopyalamak için)
-        if (IsDesktopWindow(fg) || IsIconic(fg)) { CheckDesktopSoon(); return; }
+        if (IsDesktopWindow(fg) || IsIconic(fg) || !AppWindowOnPrimary()) { CheckDesktopSoon(); return; }
         // Bir uygulama açıldı ya da öne geldi: Dock hemen çekilsin
         desktopCheck.Stop();
         if (openMenus == 0 && revealTarget > 0) HideNow();
@@ -224,6 +245,7 @@ public partial class DockWindow : Window
             {
                 reveal = revealTarget; slideActive = false;
                 if (fadeHide && reveal < 0.001) { fadeHide = false; SetFade(1); } // ekran dışında: bir sonraki açılış için
+                if (screenBelow && reveal < 0.001) ParkSoon();
             }
             else busy = true;
         }
@@ -275,8 +297,29 @@ public partial class DockWindow : Window
     {
         int y = (int)Math.Round(yHiddenPx + (yShownPx - yHiddenPx) * reveal);
         ClipToScreen(y);
-        SetWindowPos(hwnd, HWND_TOPMOST, xPx, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, xPx, WindowY(y), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     }
+
+    /// <summary>
+    /// Altta ekran varken pencere kaymaz: ana ekrandaki yerinde durur, içerik pencerenin içinde kayar ve
+    /// aynı karede kırpılır. (Pencereyi kaydırınca kırpma bir kare geriden geldiği için Dock'un ucu bir an
+    /// alttaki ekranda görünüyordu.) Tamamen gizlenince pencere kısa süre sonra ekran dışına alınır.
+    /// </summary>
+    int WindowY(int y) => screenBelow && (reveal > 0.001 || slideActive) ? yShownPx : y;
+
+    DispatcherTimer? parkTimer;
+    void ParkSoon()
+    {
+        parkTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background, (_, _) =>
+        {
+            parkTimer!.Stop();
+            if (reveal < 0.001 && !slideActive) SetWindowPos(hwnd, HWND_TOPMOST, xPx, yHiddenPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        }, Dispatcher);
+        parkTimer.Stop();
+        parkTimer.Start();
+    }
+
+    readonly TranslateTransform slide = new();
 
     // ---------------------------------------------------------------- Çift ekran (ör. Zenbook Duo: ikinci ekran altta)
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
@@ -292,6 +335,9 @@ public partial class DockWindow : Window
     {
         if (Content is not UIElement root) return;
         double scale = ShellWindow.Scale(this);
+        double offset = screenBelow && WindowY(y) == yShownPx ? (y - yShownPx) / scale : 0;
+        if (!ReferenceEquals(root.RenderTransform, slide)) root.RenderTransform = slide;
+        if (Math.Abs(slide.Y - offset) > 0.01) slide.Y = offset;
         double visible = screenBelow ? (screenBottomPx - y) / scale : double.PositiveInfinity;
         if (visible >= ActualHeight) visible = double.PositiveInfinity;
         if (visible == clippedTo) return;
@@ -412,7 +458,7 @@ public partial class DockWindow : Window
         bool sizeChanged = w != lastWidthPx || h != lastHeightPx || backdrop == null;
         lastWidthPx = w; lastHeightPx = h;
         if (sizeChanged && reveal < 0.001 || backdrop == null && !IsVisible) CaptureBackdrop();
-        SetWindowPos(hwnd, HWND_TOPMOST, xPx, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_TOPMOST, xPx, WindowY(y), w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
         // Alt kenardaki görünmez tetikleyici: Dock genişliğinde, 2 piksel yüksekliğinde.
         if (edge != null && !fullscreen)

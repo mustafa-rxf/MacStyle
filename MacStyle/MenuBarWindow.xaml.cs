@@ -377,12 +377,18 @@ public partial class MenuBarWindow : Window
             autoUpdate.Click += (_, _) => { App.Config.AutoUpdate = autoUpdate.IsChecked; App.Config.Save(); };
             sub.Items.Add(autoUpdate);
             if (Updater.Pending is { } pending)
-                sub.Items.Add(Item($"Güncellemeyi Şimdi Kur ({pending.Version.ToString(3)})", Updater.Install));
+                sub.Items.Add(Item($"Güncellemeyi Şimdi Kur ({pending.Version.ToString(3)})", () =>
+                {
+                    Notify($"MacStyle {pending.Version.ToString(3)} kuruluyor. Birkaç saniye kapanıp kendiliğinden yeniden açılacak.");
+                    Updater.Install();
+                }));
             else
                 sub.Items.Add(Item("Güncellemeleri Denetle…", async () =>
                 {
-                    var result = await Updater.CheckAsync(manual: true);
-                    if (result != null) MessageBox.Show(result, "MacStyle", MessageBoxButton.OK, MessageBoxImage.Information);
+                    // Yeni sürüm bulununca hemen haber ver: indirme ~1 dk sürebilir, bitince kurulup yeniden açılır
+                    var result = await Updater.CheckAsync(manual: true, v => Dispatcher.BeginInvoke(() =>
+                        Notify($"MacStyle {v.ToString(3)} bulundu ve indiriliyor.\n\nİnince kendiliğinden kurulacak: MacStyle birkaç saniye kapanıp yeni sürümle yeniden açılacak (yaklaşık 1 dakika).")));
+                    if (result != null) Notify(result);
                 }));
         }
         sub.Items.Add(new MenuItem { Header = $"Sürüm {Updater.Current.ToString(3)}" + (Updater.Installed ? "" : " (geliştirme)"), IsEnabled = false });
@@ -391,6 +397,10 @@ public partial class MenuBarWindow : Window
 
         menu.IsOpen = true;
     }
+
+    /// <summary>Bilgi mesajı. Menü çubuğu odak almadığı için kutu diğer pencerelerin arkasında kalmasın: en üstte açılır.</summary>
+    static void Notify(string text) =>
+        MessageBox.Show(text, "MacStyle", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly);
 
     static MenuItem Item(string header, Action action)
     {

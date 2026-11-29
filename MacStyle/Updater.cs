@@ -82,7 +82,7 @@ internal static class Updater
     /// Son sürüme bakar, yeniyse indirir. Elle denetimde inen güncelleme hemen kurulur.
     /// Kullanıcıya gösterilecek kısa bir sonuç döner (kurulum başladıysa null).
     /// </summary>
-    public static async Task<string?> CheckAsync(bool manual)
+    public static async Task<string?> CheckAsync(bool manual, Action<Version>? downloading = null)
     {
         if (busy) return "Güncelleme zaten denetleniyor.";
         busy = true;
@@ -112,6 +112,7 @@ internal static class Updater
                 long size = a.GetProperty("size").GetInt64();
                 string? digest = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
 
+                downloading?.Invoke(latest);
                 var file = await DownloadAsync(url, latest, size, digest);
                 Pending = (latest, file);
                 App.Log($"Güncelleme indirildi: {latest.ToString(3)}");

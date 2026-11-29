@@ -17,8 +17,11 @@ internal sealed class ForegroundTracker
     public void Start()
     {
         proc = OnEvent;
+        // SKIPOWNPROCESS kullanılmaz: pencereyi bizim Alt+Tab'ımız ya da Dock öne getirdiğinde olay bizim
+        // iş parçacığımızda üretilir ve atlanırdı (menü çubuğundaki ad, tıklanana kadar değişmezdi).
+        // Kendi pencerelerimiz OnEvent içinde ayrıca eleniyor.
         hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, proc, 0, 0,
-                               WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                               WINEVENT_OUTOFCONTEXT);
         var fg = GetForegroundWindow();
         if (fg != IntPtr.Zero && !WindowTracker.IsOwn(fg)) LastExternal = fg;
     }
