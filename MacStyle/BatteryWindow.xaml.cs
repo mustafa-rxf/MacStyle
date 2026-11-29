@@ -105,11 +105,16 @@ public partial class BatteryWindow : Window
     {
         bool on = SaverToggle.IsChecked == true;
         SaverText.Text = on ? "Açılıyor…" : "Kapatılıyor…";
-        await Task.Run(() => PowerControl.SetEnergySaver(on));
+        bool ok = await Task.Run(() => PowerControl.SetEnergySaver(on));
         App.RefreshEnergySaver();
         UpdateSaver();
         GetSystemPowerStatus(out var st);
-        if (on && st.ACLineStatus == 1) SaverText.Text = "Prize takılı: fişten çekince otomatik açılacak";
+        if (on && !ok && st.ACLineStatus == 1) SaverText.Text = "Prize takılı: fişten çekince otomatik açılacak";
+        else if (on && !ok)
+        {
+            SaverText.Text = "Windows izin vermedi · açılan Windows ayarından açın";
+            PowerControl.OpenEnergySaverSettings();
+        }
         // Gerçek durum değişince (güç bildirimi) UpdateSaver tekrar çalışır.
     }
 

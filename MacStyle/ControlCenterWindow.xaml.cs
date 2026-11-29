@@ -144,9 +144,12 @@ public partial class ControlCenterWindow : Window
     {
         bool on = SaverToggle.IsChecked == true;
         SaverSub.Text = on ? "Açılıyor…" : "Kapatılıyor…";
-        await Task.Run(() => PowerControl.SetEnergySaver(on));
+        bool ok = await Task.Run(() => PowerControl.SetEnergySaver(on));
         App.RefreshEnergySaver();
         UpdateSaverTile();
+        // Windows izin vermediyse kendi anahtarını göster (prizdeyken açılmaması normal)
+        GetSystemPowerStatus(out var st);
+        if (!ok && on && st.ACLineStatus != 1) { SaverSub.Text = "Windows ayarından açın"; PowerControl.OpenEnergySaverSettings(); }
     }
 
     void UpdateSaverTile()

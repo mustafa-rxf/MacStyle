@@ -50,22 +50,59 @@ internal static class PowerControl
     }
 
     // ---------------------------------------------------------------- Enerji tasarrufu
+    // ---------------------------------------------------------------- Enerji Tasarrufu
+    // Windows 11 24H2+: Ayarlar'daki düğme, güç servisine bu WNF durumuna 1 (aç) / 0 (kapat) yazarak istekte
+    // bulunur (SettingsHandlers_OneCore_BatterySaver.dll, RtlPublishWnfStateData). Belgelenmemiş: yazma işe
+    // yaramazsa eski yönteme (pilde açılma eşiği) dönülür.
+    const ulong WNF_PO_ENERGY_SAVER_STATE = 0x41C6013DA3BC3075;
+    [DllImport("ntdll.dll")] static extern int RtlPublishWnfStateData(ulong name, IntPtr typeId, byte[] buffer, uint length, IntPtr scope);
+
     /// <summary>
-    /// Windows'un Enerji Tasarrufu'nu açar/kapatır: pilde açılma eşiğini %100 (hep açık) ya da varsayılan %20 yapar.
-    /// Prize takılıyken Windows enerji tasarrufunu zaten devre dışı bırakır.
+    /// Gerçek durum. 24H2+'da WinRT EnergySaverStatus yanlış adlandırılmış (açıkken "Off" döner),
+    /// GetSystemPowerStatus bayrağı hiç değişmez; doğru değer güç servisinin yazdığı EnergySaverState'tedir.
     /// </summary>
-    public static void SetEnergySaver(bool on)
+    public static bool EnergySaverOn
     {
-        string v = on ? "100" : "20";
-        Run("powercfg", $"/setdcvalueindex SCHEME_CURRENT SUB_ENERGYSAVER ESBATTTHRESHOLD {v}");
-        Run("powercfg", "/setactive SCHEME_CURRENT");
-        // Bildirim gelmese/yanlış gelse bile panel ve menü çubuğu gerçek durumu göstersin
-        for (int i = 0; i < 6; i++)
+        get
         {
-            Thread.Sleep(250);
-            bool now = Windows.System.Power.PowerManager.EnergySaverStatus == Windows.System.Power.EnergySaverStatus.On;
-            if (now == on || i == 5) { System.Windows.Application.Current?.Dispatcher.BeginInvoke(App.RefreshEnergySaver); break; }
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Power");
+            if (k?.GetValue("EnergySaverState") is int state) return state == 1;
+            return Windows.System.Power.PowerManager.EnergySaverStatus == Windows.System.Power.EnergySaverStatus.On;
         }
+    }
+
+    /// <summary>Enerji Tasarrufu'nu açar/kapatır; gerçekten değiştiyse true döner.</summary>
+    public static bool SetEnergySaver(bool on)
+    {
+        try { RtlPublishWnfStateData(WNF_PO_ENERGY_SAVER_STATE, IntPtr.Zero, new byte[] { on ? (byte)1 : (byte)0, 0, 0, 0 }, 4, IntPtr.Zero); }
+        catch (Exception ex) { App.Log(ex); }
+        bool ok = WaitFor(on);
+        if (!ok)
+        {
+            // Eski Windows sürümleri: pilde açılma eşiği %100 (hep açık) ya da varsayılan %20
+            Run("powercfg", $"/setdcvalueindex SCHEME_CURRENT SUB_ENERGYSAVER ESBATTTHRESHOLD {(on ? 100 : 20)}");
+            Run("powercfg", "/setactive SCHEME_CURRENT");
+            ok = WaitFor(on);
+        }
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(App.RefreshEnergySaver);
+        return ok;
+    }
+
+    static bool WaitFor(bool on)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            Thread.Sleep(150);
+            try { if (EnergySaverOn == on) return true; } catch { }
+        }
+        return false;
+    }
+
+    /// <summary>Windows'un Enerji Tasarrufu ayarları (son çare).</summary>
+    public static void OpenEnergySaverSettings()
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:batterysaver") { UseShellExecute = true }); }
+        catch (Exception ex) { App.Log(ex); }
     }
 
     static void Run(string exe, string args)

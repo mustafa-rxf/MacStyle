@@ -29,7 +29,7 @@ public partial class App : Application
     public static void RefreshEnergySaver()
     {
         bool on;
-        try { on = global::Windows.System.Power.PowerManager.EnergySaverStatus == global::Windows.System.Power.EnergySaverStatus.On; }
+        try { on = PowerControl.EnergySaverOn; }
         catch { return; }
         SetEnergySaver(on);
     }
@@ -74,6 +74,12 @@ public partial class App : Application
         {
             try { Wallpapers.Apply(e.Args[1]); } catch (Exception ex) { Log(ex); Shutdown(1); return; }
             Shutdown(0); return;
+        }
+        // Geliştirme: Enerji Tasarrufu anahtarını dener:  --energysaver on|off  (çıkış kodu 0 = istenen duruma geçti)
+        if (e.Args.Length == 2 && e.Args[0] == "--energysaver")
+        {
+            bool ok = PowerControl.SetEnergySaver(e.Args[1] == "on");
+            Shutdown(ok ? 0 : 1); return;
         }
         // Mac tarzı kilit ekranını menüye tıklamadan aç/kapat:  --lockscreen on|off
         if (e.Args.Length == 2 && e.Args[0] == "--lockscreen")

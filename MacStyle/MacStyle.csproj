@@ -13,7 +13,7 @@
     <Description>macOS-style menu bar, Dock and Liquid Glass panels for Windows 11</Description>
     <AssemblyName>MacStyle</AssemblyName>
     <RootNamespace>MacStyle</RootNamespace>
-    <Version>1.0.4</Version>
+    <Version>1.0.5</Version>
 
     <!-- Pil dostu çalışma zamanı ayarları -->
     <!-- Arka planda sürekli çalışan GC iş parçacığı olmasın -->
