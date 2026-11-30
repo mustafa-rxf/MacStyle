@@ -26,6 +26,8 @@
 #include <cwctype>
 #include <cwchar>
 #include <cstring>
+#include <cstdarg>
+#include <cstdio>
 #include "xaml_abi.h"
 
 using namespace xabi;
@@ -84,6 +86,48 @@ T* Factory(const wchar_t* cls)
 }
 
 IVisualTreeHelperStatics* g_tree;
+
+// Tanı kaydı: kilit ekranının kendi geçici klasörü (korumalı uygulama sadece oraya yazabilir):
+// %LOCALAPPDATA%\Packages\Microsoft.LockApp_cw5n1h2txyewy\AC\Temp\MacStyleLock.log  (128 KB'ı geçince yazmaz)
+void Log(const wchar_t* fmt, ...)
+{
+    wchar_t path[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH - 20, path);
+    if (!n) return;
+    wcscat(path, L"MacStyleLock.log");
+    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(f, &size) && size.QuadPart < 128 * 1024)
+    {
+        wchar_t msg[700];
+        va_list a;
+        va_start(a, fmt);
+        vswprintf(msg, 700, fmt, a);
+        va_end(a);
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t line[800];
+        int len = swprintf(line, 800, L"%02d:%02d:%02d.%03d %ls\r\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, msg);
+        char utf8[2400];
+        int un = len > 0 ? WideCharToMultiByte(CP_UTF8, 0, line, len, utf8, sizeof(utf8), nullptr, nullptr) : 0;
+        DWORD written;
+        if (un > 0) WriteFile(f, utf8, (DWORD)un, &written, nullptr);
+    }
+    CloseHandle(f);
+}
+
+const wchar_t* NameOf(IUnknown* u, wchar_t* buf, int cap)
+{
+    buf[0] = 0;
+    IFrameworkElement* fe = nullptr;
+    if (u) u->QueryInterface(IFrameworkElement::iid, reinterpret_cast<void**>(&fe));
+    if (!fe) return buf;
+    HSTRING h = nullptr;
+    if (SUCCEEDED(fe->get_Name(&h)) && h) { UINT32 n; const wchar_t* s = WindowsGetStringRawBuffer(h, &n); wcsncpy(buf, s ? s : L"", cap - 1); buf[cap - 1] = 0; WindowsDeleteString(h); }
+    fe->Release();
+    return buf;
+}
 
 // ---------------------------------------------------------------- Ağaçta gezinme
 
@@ -421,6 +465,8 @@ void HideByPlace(IDependencyObject* d, IUIElement* rootUi, double W, double H, i
                 bool topRight = at.Y < H * 0.25 && at.X > W * 0.55;
                 if (bottom || topRight)
                 {
+                    wchar_t nm[64];
+                    Log(L"gizlendi: '%ls' %.0fx%.0f @ %.0f,%.0f", NameOf(d, nm, 64), w, h, at.X, at.Y);
                     ui->put_Visibility(1 /*Collapsed*/);
                     return;
                 }
@@ -458,6 +504,8 @@ void Position(IUIElement* rootUi, double W, double H)
     double clockTop = top + dateH - sz.Height * (g_theme.vertical ? 0.05 : 0.12); // rakamların üst boşluğu kadar yukarı
     g_clockX = W / 2 - sz.Width / 2 - at.X;
     g_clockY = clockTop - at.Y;
+    Log(L"konum: ekran %.0fx%.0f, saat yeri %.0f,%.0f boyu %.0fx%.0f → kaydırma %.0f,%.0f; tarih yüksekliği %.0f",
+        W, H, at.X, at.Y, sz.Width, sz.Height, g_clockX, g_clockY, dateH);
     g_clockMove->put_X(g_clockX);
     g_clockMove->put_Y(g_clockY);
 }
@@ -503,7 +551,7 @@ void Apply()
     if (GetTickCount() - lastSettings > 2000)
     {
         lastSettings = GetTickCount();
-        if (ReadSettings()) ReleaseAll(); // tema değişti: baştan uygula
+        if (ReadSettings()) { Log(L"ayar değişti (tema boyu %.3f, dikey %d)", g_theme.clock, g_theme.vertical); ReleaseAll(); }
     }
     if (!g_tree) g_tree = Factory<IVisualTreeHelperStatics>(L"Windows.UI.Xaml.Media.VisualTreeHelper");
     if (!g_tree) return;
@@ -545,7 +593,14 @@ void Apply()
     if (!g_clock)
     {
         Find(root.p);
-        if (!g_clock) return;
+        if (!g_clock) { static DWORD lastMiss; if (GetTickCount() - lastMiss > 5000) { lastMiss = GetTickCount(); Log(L"saat bulunamadı"); } return; }
+        {
+            wchar_t nm[64];
+            HStr t;
+            g_clock->get_Text(&t.h);
+            Log(L"saat bulundu: '%ls' metin '%ls' boy %.0f; tarih %ls; tema boyu %.3f kalınlık %u", NameOf(g_clock, nm, 64), t.c(),
+                FontSizeOf(g_clock), g_date ? L"var" : L"yok", g_theme.clock, g_theme.weight);
+        }
         double size = H * g_theme.clock;
         StyleText(g_clock, size, g_theme.opacity);
         g_clock->put_FontWeight(FontWeight{g_theme.weight});
@@ -683,6 +738,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
             if (wchar_t* slash = wcsrchr(g_settingsPath, L'\\')) *slash = 0;
         wcscat(g_settingsPath, L"\\settings.ini");
         ReadSettings();
+        Log(L"DLL yüklendi, ayar dosyası: %ls", g_settingsPath);
         // Bir kez yüklenir, hiç boşaltılmaz (kanca yordamı hep geçerli kalsın)
         HMODULE self;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,

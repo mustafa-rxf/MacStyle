@@ -176,6 +176,7 @@ internal static class DesktopMenu
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref Native.POINT p);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern UIntPtr SetTimer(IntPtr h, UIntPtr id, uint ms, IntPtr proc);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
@@ -203,7 +204,14 @@ internal static class DesktopMenu
         {
             threadId = GetCurrentThreadId();
             var h = SetWindowsHookEx(WH_MOUSE_LL, proc, Native.GetModuleHandle(null), 0);
-            while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+            // Windows, geç yanıt veren fare kancasını haber vermeden kaldırabilir: dakikada bir yenile
+            SetTimer(IntPtr.Zero, UIntPtr.Zero, 60_000, IntPtr.Zero);
+            while (GetMessage(out var m, IntPtr.Zero, 0, 0) > 0)
+            {
+                if (m.message != 0x0113 /*WM_TIMER*/) continue;
+                if (h != IntPtr.Zero) UnhookWindowsHookEx(h);
+                h = SetWindowsHookEx(WH_MOUSE_LL, proc, Native.GetModuleHandle(null), 0);
+            }
             if (h != IntPtr.Zero) UnhookWindowsHookEx(h);
         }) { IsBackground = true, Name = "Masaüstü sağ tık" };
         thread.Start();
@@ -254,6 +262,9 @@ internal static class DesktopMenu
                         if (view != IntPtr.Zero && ClassOf(hwnd) == "SysListView32" && !OverIcon(hwnd, ms.pt) && !ShiftDown())
                         {
                             swallowView = view;
+                            var pt = ms.pt;
+                            // Menü tuşa basılınca hazırlanmaya başlar; bırakınca hazırdır
+                            Application.Current?.Dispatcher.BeginInvoke(() => Prepare(view, pt));
                             return (IntPtr)1; // Explorer'a gitmesin
                         }
                     }
@@ -262,7 +273,7 @@ internal static class DesktopMenu
                         var view = swallowView;
                         var pt = ms.pt;
                         swallowView = IntPtr.Zero;
-                        Application.Current?.Dispatcher.BeginInvoke(() => ShowAt(view, pt));
+                        Application.Current?.Dispatcher.BeginInvoke(() => ShowPrepared(view, pt));
                         return (IntPtr)1;
                     }
                 }
@@ -302,9 +313,19 @@ internal static class DesktopMenu
         }
     }
 
-    static void ShowAt(IntPtr view, Native.POINT pt)
+    static ContextMenu? prepared;
+
+    static void Prepare(IntPtr view, Native.POINT pt)
     {
-        var menu = Build(view, pt);
+        App.Perf("sağ tık: hazırla");
+        prepared = Build(view, pt);
+        App.Perf("sağ tık: hazır");
+    }
+
+    static void ShowPrepared(IntPtr view, Native.POINT pt)
+    {
+        var menu = prepared;
+        prepared = null;
         if (menu != null) { Open(menu); return; }
         // Bizim menü kurulamadı: sağ tıklamayı Windows'a geri ver (kendi menüsü açılsın)
         var down = new INPUT { type = 0, mi = new MOUSEINPUT { flags = 0x0008 /*RIGHTDOWN*/ } };
@@ -390,7 +411,28 @@ internal static class DesktopMenu
     }
 
     /// <summary>Masaüstü görünümünün arka plan menüsü (Explorer'daki gerçek görünümden, uzak COM ile).</summary>
+    // Masaüstü görünümü önbellekte: her sağ tıkta Explorer'a 5 ayrı çağrı yapılmasın (gecikmenin sebebi)
+    static IShellView? cachedView;
+
     static IContextMenu? BackgroundMenu()
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                cachedView ??= FindDesktopView();
+                if (cachedView == null) return null;
+                Guid cmIid = IID_IContextMenu;
+                if (cachedView.GetItemObject(SVGIO_BACKGROUND, ref cmIid, out var pcm) != 0 || pcm == IntPtr.Zero) throw new COMException("GetItemObject");
+                try { return (IContextMenu)Marshal.GetObjectForIUnknown(pcm); }
+                finally { Marshal.Release(pcm); }
+            }
+            catch when (attempt == 0) { cachedView = null; } // Explorer yeniden başladıysa: bir kez baştan bul
+        }
+        return null;
+    }
+
+    static IShellView? FindDesktopView()
     {
         var type = Type.GetTypeFromCLSID(CLSID_ShellWindows);
         if (type == null || Activator.CreateInstance(type) is not IShellWindows windows) return null;
@@ -403,11 +445,7 @@ internal static class DesktopMenu
         try
         {
             var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(pBrowser);
-            if (browser.QueryActiveShellView(out var shellView) != 0 || shellView == null) return null;
-            Guid cmIid = IID_IContextMenu;
-            if (shellView.GetItemObject(SVGIO_BACKGROUND, ref cmIid, out var pcm) != 0 || pcm == IntPtr.Zero) return null;
-            try { return (IContextMenu)Marshal.GetObjectForIUnknown(pcm); }
-            finally { Marshal.Release(pcm); }
+            return browser.QueryActiveShellView(out var shellView) == 0 ? shellView : null;
         }
         finally { Marshal.Release(pBrowser); }
     }
