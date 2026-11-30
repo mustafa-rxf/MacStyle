@@ -180,7 +180,7 @@ public partial class App : Application
     internal static void WarmUp(double delaySeconds = 3)
     {
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(delaySeconds) };
-        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); };
+        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); LockScreenMod.Preload(); };
         t.Start();
     }
 

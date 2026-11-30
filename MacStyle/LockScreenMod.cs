@@ -46,6 +46,7 @@ internal static class LockScreenMod
                         using (p)
                         {
                             if (p.SessionId != Process.GetCurrentProcess().SessionId) continue;
+                            WriteSettings();
                             if (LoadedCopy(p) == null) Inject(p.Id);
                             return;
                         }
@@ -57,6 +58,51 @@ internal static class LockScreenMod
             catch (Exception ex) { App.Log(ex); }
             finally { busy = false; }
         });
+    }
+
+    /// <summary>
+    /// MacStyle açılınca: kilit ekranı uygulaması askıda bekliyorsa DLL hemen yüklenir. Böylece ekran kilitlenince
+    /// DLL zaten içeridedir ve Windows'un eski tasarımı hiç görünmez.
+    /// </summary>
+    public static void Preload()
+    {
+        if (!App.Config.MacLockScreen || !Available) return;
+        Task.Run(() =>
+        {
+            try
+            {
+                WriteSettings();
+                foreach (var p in Process.GetProcessesByName("LockApp"))
+                    using (p)
+                        if (p.SessionId == Process.GetCurrentProcess().SessionId && LoadedCopy(p) == null) Inject(p.Id);
+            }
+            catch (Exception ex) { App.Log(ex); }
+        });
+    }
+
+    static string Root => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MacStyle", "lock");
+
+    /// <summary>Tema ve animasyon ayarı: DLL bunu kilit ekranının içinden okur (2 sn'de bir).</summary>
+    public static void WriteSettings()
+    {
+        try
+        {
+            EnsureFolder(Root);
+            File.WriteAllText(Path.Combine(Root, "settings.ini"),
+                $"theme={App.Config.LockTheme}\nanimate={(App.Config.LockAnimate ? 1 : 0)}\n");
+        }
+        catch (Exception ex) { App.Log(ex); }
+    }
+
+    /// <summary>Klasör ve içindekiler korumalı kilit ekranı tarafından okunabilsin ("tüm uygulama paketleri").</summary>
+    static void EnsureFolder(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var di = new DirectoryInfo(dir);
+        var acl = di.GetAccessControl();
+        acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier("S-1-15-2-1"), FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        di.SetAccessControl(acl);
     }
 
     /// <summary>LockApp'e yüklenmiş DLL'in yolu (yoksa null).</summary>
@@ -107,7 +153,8 @@ internal static class LockScreenMod
             IntPtr loadLibrary = GetProcAddress(Native.GetModuleHandle("kernel32.dll"), "LoadLibraryW");
             IntPtr thread = CreateRemoteThread(proc, IntPtr.Zero, UIntPtr.Zero, loadLibrary, mem, 0, out _);
             if (thread == IntPtr.Zero) { App.Log($"Kilit ekranı: yüklenemedi (hata {Marshal.GetLastWin32Error()})"); return; }
-            WaitForSingleObject(thread, 5000);
+            // Askıdaki kilit ekranında iş parçacığı ancak kilitte çalışır: bitmeden yolu silme (yoksa bozuk okur)
+            if (WaitForSingleObject(thread, 3000) != 0) mem = IntPtr.Zero;
             CloseHandle(thread);
         }
         finally

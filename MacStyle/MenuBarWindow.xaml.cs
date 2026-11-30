@@ -381,11 +381,26 @@ public partial class MenuBarWindow : Window
             bool on = lockScreen.IsChecked;
             var error = on ? await LockScreenStyle.EnableAsync() : await LockScreenStyle.DisableAsync();
             if (error != null) Notify(error);
+            else if (on) LockScreenMod.Preload(); // bir sonraki kilitte hazır olsun
         };
         sub.Items.Add(auto);
         sub.Items.Add(taskbar);
         sub.Items.Add(glass);
         sub.Items.Add(lockScreen);
+        // Kilit ekranı teması (Mac tarzı kilit ekranı açıkken kilit ekranına yüklenen DLL kullanır)
+        var lockTheme = new MenuItem { Header = "Kilit ekranı teması" };
+        foreach (var (key, name) in new[] { ("sonoma", "Sonoma"), ("tahoe", "Tahoe (büyük, kalın)"), ("minimal", "Minimal (küçük saat)"), ("vertical", "Dikey (saat ve dakika alt alta)") })
+        {
+            var t = new MenuItem { Header = name, IsCheckable = true, IsChecked = App.Config.LockTheme == key };
+            t.Click += (_, _) => { App.Config.LockTheme = key; App.Config.Save(); LockScreenMod.WriteSettings(); };
+            lockTheme.Items.Add(t);
+        }
+        lockTheme.Items.Add(new Separator());
+        var lockAnim = new MenuItem { Header = "Dakika değişince saat animasyonu", IsCheckable = true, IsChecked = App.Config.LockAnimate };
+        lockAnim.Click += (_, _) => { App.Config.LockAnimate = lockAnim.IsChecked; App.Config.Save(); LockScreenMod.WriteSettings(); };
+        lockTheme.Items.Add(lockAnim);
+        lockTheme.IsEnabled = LockScreenStyle.Enabled;
+        sub.Items.Add(lockTheme);
         var snap = new MenuItem { Header = "Pencereleri ekrana yapıştır (bölme)", IsCheckable = true, IsChecked = SystemTweaks.SnapEnabled };
         snap.Click += (_, _) => SystemTweaks.SnapEnabled = snap.IsChecked;
         var grid = new MenuItem { Header = "Masaüstü simgelerini ızgaraya hizala", IsCheckable = true, IsChecked = SystemTweaks.DesktopGrid };

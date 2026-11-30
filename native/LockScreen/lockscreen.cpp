@@ -5,7 +5,10 @@
 //   • saati ve tarihi bulur (adıyla: Time/TimeText, Date/DateText; bulamazsa en büyük "12:34" yazısı),
 //   • tarihi üste, büyük saati altına, ikisini ekranın ortasına taşır (yerleşime dokunmadan, kaydırarak),
 //   • yazıları yarı kalın, hafif saydam beyaz yapar,
-//   • widget'ları, durum simgelerini, resim bilgisini ve karartmayı gizler.
+//   • widget'ları, durum simgelerini, resim bilgisini ve karartmayı gizler,
+//   • dakika değişince yeni saat aşağıdan kayarak belirir.
+// Tema (Sonoma, Tahoe, Minimal, Dikey) ve animasyon, MacStyle'ın yazdığı settings.ini'den okunur
+// (DLL klasörünün bir üstü; kilit ekranı korumalı olduğu için oraya okuma izni verilmiştir).
 //
 // XAML'e WinRT ABI ile erişir; arayüz tanımları (xaml_abi.h) Windows.winmd'den otomatik üretilir (native/gen).
 // Derleme: native/LockScreen/build.sh (MinGW) → MacStyle/Native/MacStyleLock.dll
@@ -22,6 +25,7 @@
 #include <vector>
 #include <cwctype>
 #include <cwchar>
+#include <cstring>
 #include "xaml_abi.h"
 
 using namespace xabi;
@@ -140,6 +144,51 @@ bool LooksLikeTime(const wchar_t* t)
     return colon && colon > t && iswdigit(colon[-1]) && iswdigit(colon[1]);
 }
 
+// ---------------------------------------------------------------- Tema
+
+struct Theme
+{
+    double clock;    // saat yazı boyu (ekran yüksekliğinin oranı)
+    UINT16 weight;   // yazı kalınlığı
+    double date;     // tarih yazı boyu (saatin oranı)
+    double top;      // üstten uzaklık (ekran yüksekliğinin oranı)
+    double opacity;  // saatin saydamlığı
+    bool vertical;   // saat ve dakika alt alta
+};
+
+const Theme kSonoma{0.125, 600, 0.21, 0.09, 0.92, false};
+const Theme kTahoe{0.21, 700, 0.12, 0.07, 0.80, false};
+const Theme kMinimal{0.075, 500, 0.30, 0.06, 0.95, false};
+const Theme kVertical{0.17, 700, 0.14, 0.08, 0.90, true};
+
+Theme g_theme = kSonoma;
+bool g_animate = true;
+FILETIME g_settingsTime;
+wchar_t g_settingsPath[MAX_PATH];
+
+// settings.ini: "theme=sonoma|tahoe|minimal|vertical", "animate=1|0". Değiştiyse true döner.
+bool ReadSettings()
+{
+    if (!g_settingsPath[0]) return false;
+    HANDLE f = CreateFileW(g_settingsPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    FILETIME t{};
+    GetFileTime(f, nullptr, nullptr, &t);
+    if (CompareFileTime(&t, &g_settingsTime) == 0) { CloseHandle(f); return false; }
+    g_settingsTime = t;
+    char buf[512] = {};
+    DWORD read = 0;
+    ReadFile(f, buf, sizeof(buf) - 1, &read, nullptr);
+    CloseHandle(f);
+    Theme th = kSonoma;
+    if (strstr(buf, "theme=tahoe")) th = kTahoe;
+    else if (strstr(buf, "theme=minimal")) th = kMinimal;
+    else if (strstr(buf, "theme=vertical")) th = kVertical;
+    g_theme = th;
+    g_animate = !strstr(buf, "animate=0");
+    return true;
+}
+
 // ---------------------------------------------------------------- Durum (arayüz iş parçacığında)
 
 const wchar_t* const kClock[] = {L"Time", L"TimeText", L"ClockText"};
@@ -156,6 +205,11 @@ ITranslateTransform* g_clockMove;
 ITranslateTransform* g_dateMove;
 wchar_t g_lastText[256];
 double g_lastW, g_lastH;
+wchar_t g_lastClock[64];      // saatin son (Windows'un yazdığı) metni: değişince animasyon
+double g_clockX, g_clockY;    // saatin yerleştiği öteleme (animasyon buna göre)
+DWORD g_animStart;
+volatile LONG g_animating;    // iş parçacığı bu sürede kilit ekranını sık uyandırır
+const DWORD kAnimMs = 420;
 
 void ReleaseAll()
 {
@@ -164,7 +218,9 @@ void ReleaseAll()
     if (g_clockMove) { g_clockMove->Release(); g_clockMove = nullptr; }
     if (g_dateMove) { g_dateMove->Release(); g_dateMove = nullptr; }
     g_lastText[0] = 0;
+    g_lastClock[0] = 0;
     g_lastW = g_lastH = 0;
+    InterlockedExchange(&g_animating, 0);
 }
 
 double FontSizeOf(ITextBlock* t)
@@ -387,7 +443,7 @@ void Position(IUIElement* rootUi, double W, double H)
     if (g_dateMove) { g_dateMove->put_X(0); g_dateMove->put_Y(0); }
     rootUi->UpdateLayout();
 
-    double top = H * 0.09;
+    double top = H * g_theme.top;
     double dateH = 0;
     if (g_date && g_dateMove)
     {
@@ -399,13 +455,56 @@ void Position(IUIElement* rootUi, double W, double H)
     }
     Point at = PositionOf(g_clock, rootUi);
     Size sz = DesiredOf(g_clock);
-    double clockTop = top + dateH - sz.Height * 0.12; // rakamların üst boşluğu kadar yukarı
-    g_clockMove->put_X(W / 2 - sz.Width / 2 - at.X);
-    g_clockMove->put_Y(clockTop - at.Y);
+    double clockTop = top + dateH - sz.Height * (g_theme.vertical ? 0.05 : 0.12); // rakamların üst boşluğu kadar yukarı
+    g_clockX = W / 2 - sz.Width / 2 - at.X;
+    g_clockY = clockTop - at.Y;
+    g_clockMove->put_X(g_clockX);
+    g_clockMove->put_Y(g_clockY);
+}
+
+// Dakika değişti: yeni saat biraz aşağıdan kayarak ve belirerek yerine gelir (ease-out)
+void Animate(double H)
+{
+    if (!g_animating || !g_clockMove) return;
+    DWORD t = GetTickCount() - g_animStart;
+    double p = t >= kAnimMs ? 1.0 : t / (double)kAnimMs;
+    double e = 1 - (1 - p) * (1 - p) * (1 - p);
+    g_clockMove->put_Y(g_clockY + (1 - e) * H * 0.035);
+    Ptr<IUIElement> ui;
+    ui.attach(As<IUIElement>(g_clock));
+    if (ui) ui->put_Opacity(g_theme.opacity * (0.15 + 0.85 * e));
+    if (p >= 1) InterlockedExchange(&g_animating, 0);
+}
+
+// Dikey tema: "12:34" → "12\n34" (Windows her dakika kendi metnini yazar, biz yeniden çeviririz)
+void Verticalize()
+{
+    if (!g_theme.vertical || !g_clock) return;
+    HStr t;
+    if (FAILED(g_clock->get_Text(&t.h))) return;
+    const wchar_t* s = t.c();
+    const wchar_t* colon = wcschr(s, L':');
+    if (!colon) return;
+    wchar_t out[64];
+    int h = (int)(colon - s);
+    if (h <= 0 || h > 8) return;
+    // AM/PM gibi ekler atılır, sadece saat ve dakika
+    int m = 0;
+    while (m < 2 && iswdigit(colon[1 + m])) ++m;
+    swprintf(out, 64, L"%.*ls\n%.*ls", h, s, m, colon + 1);
+    HSTRING v = Make(out);
+    g_clock->put_Text(v);
+    WindowsDeleteString(v);
 }
 
 void Apply()
 {
+    static DWORD lastSettings;
+    if (GetTickCount() - lastSettings > 2000)
+    {
+        lastSettings = GetTickCount();
+        if (ReadSettings()) ReleaseAll(); // tema değişti: baştan uygula
+    }
     if (!g_tree) g_tree = Factory<IVisualTreeHelperStatics>(L"Windows.UI.Xaml.Media.VisualTreeHelper");
     if (!g_tree) return;
     Ptr<IWindowStatics> ws;
@@ -447,13 +546,20 @@ void Apply()
     {
         Find(root.p);
         if (!g_clock) return;
-        double size = H * 0.125;
-        StyleText(g_clock, size, 0.92);
+        double size = H * g_theme.clock;
+        StyleText(g_clock, size, g_theme.opacity);
+        g_clock->put_FontWeight(FontWeight{g_theme.weight});
+        if (g_theme.vertical)
+        {
+            g_clock->put_TextAlignment(0 /*Center*/);
+            g_clock->put_LineStackingStrategy(1 /*BlockLineHeight*/);
+            g_clock->put_LineHeight(size * 0.86);
+        }
         g_clockMove = NewMove();
         if (g_clockMove) Attach(g_clock, g_clockMove);
         if (g_date)
         {
-            StyleText(g_date, size * 0.21 < 18 ? 18 : size * 0.21, 0.88);
+            StyleText(g_date, size * g_theme.date < 18 ? 18 : size * g_theme.date, 0.88);
             g_dateMove = NewMove();
             if (g_dateMove) Attach(g_date, g_dateMove);
         }
@@ -468,6 +574,23 @@ void Apply()
         g_lastText[0] = 0;
     }
     if (!g_clockMove) return;
+    Verticalize();
+
+    // Dakika değişti mi (Windows'un yazdığı metin)? → animasyon
+    {
+        HStr t;
+        g_clock->get_Text(&t.h);
+        // Sadece rakamlar karşılaştırılır ("12:34" ile dikey temanın "12\n34"ü aynı saat)
+        wchar_t digits[64] = {};
+        int n = 0;
+        for (const wchar_t* c = t.c(); *c && n < 63; ++c) if (iswdigit(*c)) digits[n++] = *c;
+        if (wcscmp(digits, g_lastClock) != 0)
+        {
+            bool first = g_lastClock[0] == 0;
+            wcsncpy(g_lastClock, digits, 63);
+            if (!first && g_animate) { g_animStart = GetTickCount(); InterlockedExchange(&g_animating, 1); }
+        }
+    }
 
     // Dakika ya da ekran boyutu değişince yeniden ortala
     wchar_t text[256] = {};
@@ -484,6 +607,7 @@ void Apply()
         g_lastH = H;
         Position(rootUi.p, W, H);
     }
+    Animate(H);
 }
 
 // ---------------------------------------------------------------- İş parçacıkları
@@ -497,7 +621,8 @@ LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp)
     if (code >= 0)
     {
         DWORD now = GetTickCount();
-        if (now - g_lastTick > 1000)
+        // Normalde 0,2 sn'de bir (kilit ekranı kendini yeniden kurarsa hemen yakalansın); animasyonda her karede
+        if (g_animating || now - g_lastTick > 200)
         {
             g_lastTick = now;
             // Kilit ekranını asla çökertme: her hata yutulur (SEH, MinGW'de __try yok; COM hataları HRESULT döner)
@@ -540,7 +665,7 @@ DWORD WINAPI Worker(void*)
     {
         if (!IsWindow(g_ui)) break;
         PostMessageW(g_ui, WM_NULL, 0, 0);
-        Sleep(1000);
+        Sleep(g_animating ? 15 : 250);
     }
     return 0;
 }
@@ -552,6 +677,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
     if (reason == DLL_PROCESS_ATTACH)
     {
         DisableThreadLibraryCalls(inst);
+        // Ayar dosyası: DLL'in klasörünün bir üstü (…\MacStyle\lock\settings.ini)
+        GetModuleFileNameW(inst, g_settingsPath, MAX_PATH);
+        for (int up = 0; up < 2; ++up)
+            if (wchar_t* slash = wcsrchr(g_settingsPath, L'\\')) *slash = 0;
+        wcscat(g_settingsPath, L"\\settings.ini");
+        ReadSettings();
         // Bir kez yüklenir, hiç boşaltılmaz (kanca yordamı hep geçerli kalsın)
         HMODULE self;
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
