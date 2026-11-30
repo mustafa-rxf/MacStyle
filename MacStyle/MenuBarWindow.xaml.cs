@@ -64,6 +64,9 @@ public partial class MenuBarWindow : Window
             if (h != IntPtr.Zero) powerNotifications.Add(h);
         }
 
+        // Ekran kilitlenince haber al (Mac tarzı kilit ekranı: LockApp'e DLL yüklenir)
+        WTSRegisterSessionNotification(hwnd, 0 /*NOTIFY_FOR_THIS_SESSION*/);
+
         // Alt+Boşluk: arama (macOS'ta Cmd+Boşluk). Kısayol tuşu olay tabanlıdır, klavyeyi izlemez.
         RegisterHotKey(hwnd, 1, MOD_ALT | MOD_NOREPEAT, 0x20);
 
@@ -84,6 +87,7 @@ public partial class MenuBarWindow : Window
     {
         clock.Stop();
         UnregisterHotKey(hwnd, 1);
+        WTSUnRegisterSessionNotification(hwnd);
         foreach (var h in powerNotifications) UnregisterPowerSettingNotification(h);
         powerNotifications.Clear();
         appBar?.Unregister();
@@ -152,6 +156,8 @@ public partial class MenuBarWindow : Window
             }
             else if ((int)wParam == PBT_APMPOWERSTATUSCHANGE) UpdatePower();
         }
+        else if (msg == 0x02B1 /*WM_WTSSESSION_CHANGE*/ && (int)wParam == 7 /*WTS_SESSION_LOCK*/)
+            LockScreenMod.OnLocked();
         else if (msg == WM_HOTKEY && (int)wParam == 1)
             OpenSearch();
         else if (msg == WM_DISPLAYCHANGE)
@@ -275,6 +281,8 @@ public partial class MenuBarWindow : Window
     BatteryWindow? battery;
     NotificationCenterWindow? notificationCenter;
     public static MenuBarWindow? Instance { get; private set; }
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd, int flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
 
     // Not: Açık paneli burada önceden kapatmıyoruz. Önce yenisi açılır (odağı alır), eskisi kendiliğinden kapanır;
     // aksi halde odak arkadaki uygulamaya kayıp yeni panel açılamıyordu.
