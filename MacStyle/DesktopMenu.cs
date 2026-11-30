@@ -392,12 +392,7 @@ internal static class DesktopMenu
             // önce hazırlanır, eskisinin kapanışı yenisini silmesin
             var mine = cm;
             menu.Closed += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(() => { if (current == mine && !menu.IsOpen) Release(); }, DispatcherPriority.Background);
-            menu.Opened += (_, _) =>
-            {
-                // Klavye (ok tuşları, Esc) çalışsın: menü öne gelsin. Sahte Alt tuşu kullanılmaz (Native.ForceForeground):
-                // Alt basışı açılan menüyü hemen kapatıyordu (masaüstüne sol tık yapılmamışsa izin alınamayıp Alt'a düşüyordu)
-                if (PresentationSource.FromVisual(menu) is HwndSource src) Foreground(src.Handle);
-            };
+            // Menü açılınca öne alınmaz: öne alma klavye odağını menüden çıkarıyor, WPF de menüyü hemen kapatıyordu
             return menu;
         }
         catch (Exception ex) { App.Log(ex); Release(); return null; }
