@@ -1,6 +1,8 @@
 // MacStyle — macOS tarzı pencere düğmeleri (trafik ışıkları) ve ortalanmış başlık.
 //
-// Bu DLL, MacStyle'ın kurduğu genel WH_GETMESSAGE kancasıyla diğer uygulamaların süreçlerine yüklenir.
+// Bu DLL, MacStyle'ın kurduğu genel WH_CBT kancasıyla diğer uygulamaların süreçlerine yüklenir (pencere
+// öne gelince tetiklenir; her mesajda değil). Açık pencereler için etkinleştirmede birkaç saniyeliğine
+// WH_GETMESSAGE kancası da kurulur. 32 bit uygulamalar için aynı kaynak 32 bit derlenir (MacStyleTitleBars32).
 // Uygun her üst düzey pencerede:
 //   • Windows'un küçült/büyüt/kapat düğmeleri gizlenir (WS_SYSMENU kaldırılır), başlık yazısı ve simgesi
 //     çizilmez (WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON),
@@ -36,6 +38,7 @@ namespace {
 
 HINSTANCE g_inst;
 bool g_allowed;                 // bu süreçte çalışabilir mi
+bool g_explorer;                // explorer.exe: sadece Dosya Gezgini pencerelerine dokun
 UINT g_msgAttach, g_msgDetach;  // MacStyle'ın tüm pencerelere gönderdiği mesajlar
 const UINT_PTR SubclassId = 0x4D435442; // 'MCTB'
 // Sürüm numaralı: aynı uygulamada eski sürüm DLL hâlâ yüklüyse (farklı yapı) onun pencerelerine dokunulmaz
@@ -64,6 +67,7 @@ struct Bar
     float drawnScale = 0;
     bool drawnZoomed = false;
     bool rounded = false;       // Windows 10: pencereye yuvarlak köşeli bölge verildi
+    bool covered = false;       // başlığı uygulama kendisi çiziyor (Win10 Dosya Gezgini): standart yükseklikte bant örtülür
     int regionW = 0, regionH = 0;
 };
 
@@ -118,17 +122,16 @@ bool IsExcludedProcess()
 
     // Kendi başlık çubuğunu çizen ya da dokunulmaması gereken programlar
     static const wchar_t* exes[] = {
-        L"MacStyle.exe", L"explorer.exe", L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"LogonUI.exe",
+        L"MacStyle.exe", L"MacStyleTitleBars32.exe", L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"LogonUI.exe",
         L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"SearchHost.exe", L"SearchApp.exe",
         L"TextInputHost.exe", L"ApplicationFrameHost.exe", L"SystemSettings.exe", L"LockApp.exe",
         L"chrome.exe", L"msedge.exe", L"msedgewebview2.exe", L"firefox.exe", L"opera.exe", L"brave.exe",
-        L"vivaldi.exe", L"Discord.exe", L"Spotify.exe", L"Code.exe", L"Teams.exe", L"ms-teams.exe",
+        L"vivaldi.exe", L"Discord.exe", L"Spotify.exe", L"Teams.exe", L"ms-teams.exe",
         L"slack.exe", L"WhatsApp.exe", L"Telegram.exe", L"steam.exe", L"steamwebhelper.exe",
         L"EpicGamesLauncher.exe", L"RiotClientServices.exe", L"RiotClientUx.exe", L"LeagueClient.exe",
         L"LeagueClientUx.exe", L"vgc.exe", L"vgtray.exe", L"EADesktop.exe", L"Battle.net.exe",
-        L"FACEIT.exe", L"faceitclient.exe", L"obs64.exe", L"WINWORD.EXE", L"EXCEL.EXE", L"POWERPNT.EXE",
-        L"OUTLOOK.EXE", L"ONENOTE.EXE", L"devenv.exe", L"WindowsTerminal.exe", L"conhost.exe",
-        L"OpenConsole.exe", L"Taskmgr.exe", L"mmc.exe",
+        L"FACEIT.exe", L"faceitclient.exe", L"WINWORD.EXE", L"EXCEL.EXE", L"POWERPNT.EXE",
+        L"OUTLOOK.EXE", L"ONENOTE.EXE", L"WindowsTerminal.exe",
     };
     for (auto e : exes) if (_wcsicmp(exe, e) == 0) return true;
 
@@ -160,6 +163,14 @@ bool Measure(Bar* b)
     }
     else if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &b->frame, sizeof(RECT))))
         GetWindowRect(h, &b->frame);
+    if (b->covered)
+    {
+        UINT d = dpi ? dpi : 96;
+        int cap = GetSystemMetricsForDpi(SM_CYCAPTION, d);
+        if (!IsZoomed(h)) cap += GetSystemMetricsForDpi(SM_CYSIZEFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d);
+        b->caption = cap;
+        return true;
+    }
     // Başlık çubuğunun altı: menüsü olan pencerede menünün üstü (menü örtülmesin), yoksa istemci alanının üstü
     int bottom;
     MENUBARINFO mbi{};
@@ -435,6 +446,7 @@ void Place(Bar* b, bool redraw = false)
 // ---------------------------------------------------------------- Pencereler
 
 void Detach(Bar* b);
+BOOL CALLBACK DetachEach(HWND h, LPARAM);
 
 LRESULT CALLBACK LightsProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -514,6 +526,12 @@ bool MacStyleAlive()
 LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref)
 {
     auto* b = reinterpret_cast<Bar*>(ref);
+    if (msg == g_msgDetach && g_msgDetach)
+    {
+        // MacStyle "geri al" dedi (ya da kapandı): bu iş parçacığının tüm pencereleri eski haline
+        EnumThreadWindows(GetCurrentThreadId(), DetachEach, 0);
+        return 0; // b artık silindi, dokunma
+    }
     switch (msg)
     {
     case WM_NCDESTROY:
@@ -527,7 +545,7 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
     {
         LRESULT r = DefSubclassProc(h, msg, wp, lp);
         // Menüsüz pencerede başlık çubuğunu biraz uzat (istemci alanı aşağı kayar)
-        if (wp && !GetMenu(h))
+        if (wp && !GetMenu(h) && !b->covered)
         {
             UINT dpi = GetDpiForWindow(h);
             reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0].top += (LONG)(ExtraHeight * (dpi ? dpi : 96) / 96.0f);
@@ -541,7 +559,7 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
         if (r == HTCLIENT || r == HTNOWHERE || r == HTBORDER || r == HTERROR)
         {
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
-            if (!GetMenu(h) && p.y >= b->frame.top && p.y < b->frame.top + b->caption && p.x >= b->frame.left && p.x < b->frame.right)
+            if (!GetMenu(h) && !b->covered && p.y >= b->frame.top && p.y < b->frame.top + b->caption && p.x >= b->frame.left && p.x < b->frame.right)
                 return HTCAPTION;
         }
         return r;
@@ -611,8 +629,10 @@ void Attach(HWND h)
         (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU) ||
         (ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) ||
         !wcscmp(cls, L"ApplicationFrameWindow") || !wcscmp(cls, L"Windows.UI.Core.CoreWindow") ||
-        !wcscmp(cls, L"ConsoleWindowClass") || !wcsncmp(cls, L"Chrome_WidgetWin", 16) ||
-        !wcscmp(cls, L"MozillaWindowClass") || !wcscmp(cls, LightsClass) || !wcscmp(cls, TitleClass);
+        !wcscmp(cls, L"MozillaWindowClass") || !wcscmp(cls, LightsClass) || !wcscmp(cls, TitleClass) ||
+        // Explorer'da sadece Dosya Gezgini pencereleri (masaüstü, görev çubuğu, Başlat vb. değil)
+        (g_explorer && wcscmp(cls, L"CabinetWClass") != 0);
+    // (Kendi başlığını çizen uygulamalar — Chrome, Electron, Office... — aşağıdaki başlık yüksekliği denetimiyle elenir.)
     if (unsuitable) { SetPropW(h, PropSkip, (HANDLE)1); return; }
 
     // Henüz görünmüyor: sonra tekrar denenecek
@@ -622,8 +642,13 @@ void Attach(HWND h)
     probe.target = h;
     if (!Measure(&probe)) return;
     int expected = ExpectedCaption(h);
-    // Başlığı kendisi çizen (çerçeveyi istemci alanına genişleten) uygulama: dokunma
-    if (probe.caption < expected * 0.6 || probe.caption > expected * 3) { SetPropW(h, PropSkip, (HANDLE)1); return; }
+    // Başlığı kendisi çizen (çerçeveyi istemci alanına genişleten) uygulama: dokunma.
+    // İstisna: Windows 10 Dosya Gezgini başlığa Hızlı Erişim çubuğu çizer; standart yükseklikteki bant örtülür.
+    if (probe.caption < expected * 0.6 || probe.caption > expected * 3)
+    {
+        if (g_explorer && !IsWindows11()) { probe.covered = true; Measure(&probe); }
+        else { SetPropW(h, PropSkip, (HANDLE)1); return; }
+    }
     if (!MacStyleAlive()) return;
 
     if (!g_gdiplus)
@@ -685,20 +710,59 @@ BOOL CALLBACK DetachEach(HWND h, LPARAM)
 // Aynı pencere için her mesajda yeniden değerlendirme yapma (iş parçacığı başına küçük önbellek)
 thread_local HWND t_lastRoot;
 thread_local DWORD t_lastTry;
+// CBT kancasında pencere henüz etkinleşirken değiştirilmez: iş parçacığının sıradaki boş anına ertelenir
+thread_local HWND t_pending[8];
+thread_local int t_pendingCount;
+thread_local UINT_PTR t_timer;
+
+void Init()
+{
+    if (g_msgAttach) return;
+    g_msgAttach = RegisterWindowMessageW(L"MacStyle.TitleBars.Attach");
+    g_msgDetach = RegisterWindowMessageW(L"MacStyle.TitleBars.Detach");
+}
+
+void CALLBACK AttachPending(HWND, UINT, UINT_PTR id, DWORD)
+{
+    KillTimer(nullptr, id);
+    t_timer = 0;
+    int n = t_pendingCount;
+    t_pendingCount = 0;
+    for (int i = 0; i < n; ++i)
+        if (IsWindow(t_pending[i])) Attach(t_pending[i]);
+}
+
+void Queue(HWND h)
+{
+    if (!h) return;
+    HWND root = GetAncestor(h, GA_ROOT);
+    if (!root || GetPropW(root, PropBar) || GetPropW(root, PropSkip)) return;
+    for (int i = 0; i < t_pendingCount; ++i) if (t_pending[i] == root) return;
+    if (t_pendingCount < 8) t_pending[t_pendingCount++] = root;
+    if (!t_timer) t_timer = SetTimer(nullptr, 0, 30, AttachPending);
+}
 
 } // namespace
 
-// ---------------------------------------------------------------- Kanca
+// ---------------------------------------------------------------- Kancalar
 
+// Kalıcı kanca: pencere etkinleşince / odak alınca (her mesajda değil → çok hafif)
+extern "C" __declspec(dllexport) LRESULT CALLBACK CBTProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (g_allowed && (code == HCBT_ACTIVATE || code == HCBT_SETFOCUS))
+    {
+        Init();
+        Queue(reinterpret_cast<HWND>(wp));
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+// Geçici kanca (etkinleştirmeden sonra birkaç saniye): zaten açık pencereler hemen Mac düğmelerini alsın
 extern "C" __declspec(dllexport) LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp)
 {
     if (code == HC_ACTION && g_allowed && wp == PM_REMOVE)
     {
-        if (!g_msgAttach)
-        {
-            g_msgAttach = RegisterWindowMessageW(L"MacStyle.TitleBars.Attach");
-            g_msgDetach = RegisterWindowMessageW(L"MacStyle.TitleBars.Detach");
-        }
+        Init();
         auto* m = reinterpret_cast<MSG*>(lp);
         if (m->message == g_msgDetach)
         {
@@ -713,7 +777,6 @@ extern "C" __declspec(dllexport) LRESULT CALLBACK GetMsgProc(int code, WPARAM wp
         {
             HWND root = GetAncestor(m->hwnd, GA_ROOT);
             DWORD now = GetTickCount();
-            // Aynı pencere: en fazla yarım saniyede bir yeniden dene (görünür olmasını bekleyenler için)
             if (root && (root != t_lastRoot || now - t_lastTry > 500))
             {
                 t_lastRoot = root;
@@ -736,7 +799,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
     const wchar_t* exe = wcsrchr(path, L'\\');
     exe = exe ? exe + 1 : path;
     // MacStyle kancayı kurmak için DLL'i kendisi de yükler: orada yüklenmeli ama çalışmamalı
-    if (_wcsicmp(exe, L"MacStyle.exe") == 0) { g_allowed = false; return TRUE; }
+    if (_wcsicmp(exe, L"MacStyle.exe") == 0 || _wcsicmp(exe, L"MacStyleTitleBars32.exe") == 0) { g_allowed = false; return TRUE; }
+    g_explorer = _wcsicmp(exe, L"explorer.exe") == 0;
 
     // Oyun, anti-cheat, tarayıcı...: bu sürece hiç yüklenme
     if (IsExcludedProcess()) return FALSE;

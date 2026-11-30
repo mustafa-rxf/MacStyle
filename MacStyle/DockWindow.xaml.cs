@@ -733,9 +733,10 @@ public partial class DockWindow : Window
 
             if (wins.Count > 1) { ShowWindowPicker(sender, item, wins); return; } // birden çok pencere: seçtir
 
-            var fg = App.Foreground.Current;
-            if (wins[0] != fg) ActivateWindow(wins[0]);                 // öne getir
-            else if (!IsIconic(fg)) ShowWindow(fg, SW_MINIMIZE);        // zaten öndeyse küçült
+            // Küçültülmüş pencere Windows'ta hâlâ "öndeki" sayılabilir (başka pencere öne gelmediyse): önce onu aç
+            var w = wins[0];
+            if (IsIconic(w) || w != GetForegroundWindow()) ActivateWindow(w); // öne getir
+            else ShowWindow(w, SW_MINIMIZE);                                  // zaten öndeyse küçült
         }
         catch (Exception ex) { App.Log(ex); }
     }

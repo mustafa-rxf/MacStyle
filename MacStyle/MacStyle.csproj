@@ -37,6 +37,8 @@
     <None Include="Wallpapers\*.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Mac pencere düğmeleri: diğer uygulamalara yüklenen yerel DLL (kaynak: native/TitleBars, derleme: build.sh) -->
     <None Include="Native\MacStyleTitleBars.dll" Link="MacStyleTitleBars.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Native\MacStyleTitleBars32.dll" Link="MacStyleTitleBars32.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Native\MacStyleTitleBars32.exe" Link="MacStyleTitleBars32.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
