@@ -132,7 +132,7 @@ bool IsExcludedProcess()
     static const wchar_t* exes[] = {
         L"MacStyle.exe", L"MacStyleTitleBars32.exe", L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"LogonUI.exe",
         L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"SearchHost.exe", L"SearchApp.exe",
-        L"TextInputHost.exe", L"ApplicationFrameHost.exe", L"SystemSettings.exe", L"LockApp.exe",
+        L"TextInputHost.exe", L"SystemSettings.exe", L"LockApp.exe",
         L"msedgewebview2.exe", L"firefox.exe", L"WhatsApp.exe", L"Telegram.exe", L"steam.exe", L"steamwebhelper.exe",
         L"EpicGamesLauncher.exe", L"RiotClientServices.exe", L"RiotClientUx.exe", L"LeagueClient.exe",
         L"LeagueClientUx.exe", L"vgc.exe", L"vgtray.exe", L"EADesktop.exe", L"Battle.net.exe",
@@ -143,7 +143,8 @@ bool IsExcludedProcess()
 
     // Oyun motoru / oyun kütüphanesi / anti-cheat yüklü süreç = oyun
     static const wchar_t* modules[] = {
-        L"d3d12.dll", L"vulkan-1.dll", L"xinput1_3.dll", L"xinput1_4.dll", L"xinput9_1_0.dll",
+        // (d3d12/vulkan değil: Dosya Gezgini ve birçok normal uygulama da yükler)
+        L"xinput1_3.dll", L"xinput1_4.dll", L"xinput9_1_0.dll",
         L"steam_api64.dll", L"EOSSDK-Win64-Shipping.dll", L"EasyAntiCheat_x64.dll", L"EasyAntiCheat_EOS.dll",
         L"BEClient_x64.dll", L"GameOverlayRenderer64.dll", L"UnityPlayer.dll", L"d3dx9_43.dll",
         L"GFSDK_Aftermath_Lib.x64.dll", L"nvngx_dlss.dll",
@@ -476,18 +477,29 @@ void SampleBar(Bar* b)
 {
     if (GetForegroundWindow() != b->target) return; // başka pencere üstteyse onun rengi okunurdu
     float s = b->scale;
-    int x = b->frame.right - (int)((g_coverDip + 8) * s);
-    if (x <= b->frame.left + 10) return;
     const int n = std::min(160, (int)(90 * s));
-    COLORREF col[160];
-    if (!ReadColumn(x, b->frame.top, n, col)) return;
-    COLORREF base = col[(int)(3 * s)];
-    int edge = 0;
-    for (int i = (int)(18 * s); i + 1 < n; ++i)
-        if (ColorDiff(col[i], base) > 24 && ColorDiff(col[i + 1], base) > 24) { edge = i; break; }
-    int def = (int)((IsZoomed(b->target) ? 34 : 41) * s); // Chrome'un sekme satırı (yaklaşık)
-    b->caption = edge >= (int)(22 * s) && edge <= (int)(70 * s) ? edge : (b->caption > 0 ? b->caption : def);
-    b->barColor = base;
+    // Birkaç sütun: biri simgeye (VS Code'un düzen düğmeleri, Chrome'un sekmesi) denk gelse de diğerleri doğru ölçer
+    int edges[5], count = 0;
+    COLORREF colors[5];
+    for (int k = 0; k < 5; ++k)
+    {
+        int x = b->frame.right - (int)((g_coverDip + 8 + k * 23) * s);
+        if (x <= b->frame.left + (int)(90 * s)) break;
+        COLORREF col[160];
+        if (!ReadColumn(x, b->frame.top, n, col)) continue;
+        COLORREF base = col[(int)(3 * s)];
+        int edge = 0;
+        for (int i = (int)(4 * s); i + 1 < n; ++i)
+            if (ColorDiff(col[i], base) > 18 && ColorDiff(col[i + 1], base) > 18) { edge = i; break; }
+        if (edge >= (int)(24 * s) && edge <= (int)(70 * s)) { edges[count] = edge; colors[count] = base; ++count; }
+    }
+    if (count == 0) return;
+    // En sık görülen (en küçük farkla aynı) yükseklik: ortanca
+    for (int i = 1; i < count; ++i) // küçük dizi: basit sıralama
+        for (int j = i; j > 0 && edges[j - 1] > edges[j]; --j) std::swap(edges[j - 1], edges[j]);
+    b->caption = edges[count / 2];
+    b->barColor = colors[0];
+    COLORREF base = b->barColor;
     b->barDark = (GetRValue(base) * 299 + GetGValue(base) * 587 + GetBValue(base) * 114) / 1000 < 128;
 }
 
@@ -841,7 +853,10 @@ bool TryAttachCustom(HWND h, LONG_PTR style, LONG_PTR ex)
     b->custom = true;
     b->active = GetForegroundWindow() == h;
     Measure(b);
-    b->caption = (int)((IsZoomed(h) ? 34 : 41) * b->scale);
+    wchar_t cls[64] = {};
+    GetClassNameW(h, cls, 64);
+    // Ölçülene kadar varsayılan: Store uygulamalarında 32, Chrome'da sekme satırı
+    b->caption = (int)((!wcscmp(cls, L"ApplicationFrameWindow") ? 32 : IsZoomed(h) ? 34 : 41) * b->scale);
     DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
     b->left = CreateWindowExW(exStyle | WS_EX_TRANSPARENT, TitleClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
     b->right = CreateWindowExW(exStyle, PatchClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
@@ -871,7 +886,8 @@ void Attach(HWND h)
     LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     wchar_t cls[64] = {};
     GetClassNameW(h, cls, 64);
-    if (!wcsncmp(cls, L"Chrome_WidgetWin", 16) && TryAttachCustom(h, style, ex)) return;
+    // Kendi başlığını çizenler: Chromium/Electron ve Store uygulamalarının çerçevesi (Hesap Makinesi, Ayarlar...)
+    if ((!wcsncmp(cls, L"Chrome_WidgetWin", 16) || !wcscmp(cls, L"ApplicationFrameWindow")) && TryAttachCustom(h, style, ex)) return;
     bool unsuitable =
         (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU) ||
         (ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) ||
