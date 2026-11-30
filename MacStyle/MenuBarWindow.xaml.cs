@@ -344,11 +344,14 @@ public partial class MenuBarWindow : Window
         menu.Items.Add(Wallpapers.BuildMenu(Item));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Uyku", Sleep));
-        menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayar yeniden başlatılsın mı?", () => Run("shutdown.exe", "/r /t 0"))));
-        menu.Items.Add(Item("Kapat…", () => Confirm("Bilgisayar kapatılsın mı?", () => Run("shutdown.exe", "/s /t 0"))));
+        menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayarınızı şimdi yeniden başlatmak istiyor musunuz?",
+            "Açık uygulamalar kapatılacak.", "Yeniden Başlat", () => Run("shutdown.exe", "/r /t 0"))));
+        menu.Items.Add(Item("Kapat…", () => Confirm("Bilgisayarınızı şimdi kapatmak istiyor musunuz?",
+            "Açık uygulamalar kapatılacak.", "Kapat", () => Run("shutdown.exe", "/s /t 0"))));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Ekranı Kilitle", () => LockWorkStation()));
-        menu.Items.Add(Item("Oturumu Kapat…", () => Confirm("Oturum kapatılsın mı?", () => Run("shutdown.exe", "/l"))));
+        menu.Items.Add(Item("Oturumu Kapat…", () => Confirm("Tüm uygulamalardan çıkıp oturumu kapatmak istiyor musunuz?",
+            "", "Oturumu Kapat", () => Run("shutdown.exe", "/l"))));
         menu.Items.Add(new Separator());
 
         var sub = new MenuItem { Header = "MacStyle" };
@@ -437,8 +440,13 @@ public partial class MenuBarWindow : Window
     }
 
     /// <summary>Bilgi mesajı. Menü çubuğu odak almadığı için kutu diğer pencerelerin arkasında kalmasın: en üstte açılır.</summary>
-    static void Notify(string text) =>
-        MessageBox.Show(text, "MacStyle", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly);
+    /// <summary>Bilgi kutusu (Mac tarzı). İlk paragraf başlık, gerisi açıklama olur.</summary>
+    static void Notify(string text)
+    {
+        int i = text.IndexOf("\n\n", StringComparison.Ordinal);
+        if (i > 0) MacAlert.Info(text[..i], text[(i + 2)..]);
+        else MacAlert.Info(text);
+    }
 
     static MenuItem Item(string header, Action action)
     {
@@ -482,10 +490,9 @@ public partial class MenuBarWindow : Window
     }
     static void Run(string exe, string args) => Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
 
-    static void Confirm(string question, Action action)
+    static void Confirm(string title, string message, string primary, Action action)
     {
-        if (MessageBox.Show(question, "MacStyle", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            action();
+        if (MacAlert.Ask(title, message, primary)) action();
     }
 
     /// <summary>

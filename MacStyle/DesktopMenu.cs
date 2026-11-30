@@ -144,6 +144,18 @@ internal static class DesktopMenu
         [PreserveSig] int GetItemObject(uint item, ref Guid riid, out IntPtr ppv);
     }
 
+    [ComImport, Guid("000214E6-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellFolder
+    {
+        [PreserveSig] int ParseDisplayName(IntPtr hwnd, IntPtr bc, [MarshalAs(UnmanagedType.LPWStr)] string name, IntPtr eaten, out IntPtr pidl, IntPtr attrs);
+        [PreserveSig] int EnumObjects(IntPtr hwnd, uint flags, out IntPtr enumList);
+        [PreserveSig] int BindToObject(IntPtr pidl, IntPtr bc, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int BindToStorage(IntPtr pidl, IntPtr bc, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int CompareIDs(IntPtr lparam, IntPtr pidl1, IntPtr pidl2);
+        [PreserveSig] int CreateViewObject(IntPtr hwndOwner, ref Guid riid, out IntPtr ppv);
+    }
+    [DllImport("shell32.dll")] static extern int SHGetDesktopFolder(out IShellFolder folder);
+
     static readonly Guid CLSID_ShellWindows = new("9BA05972-F6A8-11CF-A442-00A0C90A8F39");
     static readonly Guid SID_STopLevelBrowser = new("4C96BE40-915C-11CF-99D3-00AA004AE837");
     static readonly Guid IID_IShellBrowser = new("000214E2-0000-0000-C000-000000000046");
@@ -205,12 +217,15 @@ internal static class DesktopMenu
             var list = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
             if (list != IntPtr.Zero && SendMessage(list, LVM_GETSELECTEDCOUNT, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero) return;
 
-            // Windows menüsünü hemen gizle ve kapat, yerine bizimkini aç
+            // Önce bizim menüyü kur; kurulamazsa Windows'un menüsüne hiç dokunma (en kötü ihtimalle eskisi gelir)
+            Native.GetCursorPos(out var pt);
+            var menu = Build(view, pt);
+            if (menu == null) return;
+            // Windows menüsünü gizle ve kapat, yerine bizimkini aç
             SetWindowPos(menuWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             PostMessage(gti.hwndMenuOwner, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
-            Native.GetCursorPos(out var pt);
             var t = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(40) };
-            t.Tick += (_, _) => { t.Stop(); Show(view, pt); };
+            t.Tick += (_, _) => { t.Stop(); Open(menu); };
             t.Start();
         }
         catch (Exception ex) { App.Log(ex); }
@@ -221,31 +236,76 @@ internal static class DesktopMenu
     static IContextMenu2? current2;
     static IntPtr currentMenu;
 
-    static void Show(IntPtr view, Native.POINT pt)
+    /// <summary>Menüyü kurar (henüz açmaz). Kurulamazsa null.</summary>
+    static ContextMenu? Build(IntPtr view, Native.POINT pt)
     {
         try
         {
             Release();
-            var cm = BackgroundMenu();
-            if (cm == null) return;
+            // 1) Masaüstü görünümünün kendi menüsü (Görünüm, Sırala dahil) — uzak COM; olmazsa
+            // 2) Masaüstü klasörünün arka plan menüsü (bizim süreçte; Görünüm/Sırala yok, onları biz ekleriz)
+            bool full = true;
+            var cm = Try(BackgroundMenu, "görünüm menüsü");
+            if (cm == null) { cm = Try(FolderMenu, "klasör menüsü"); full = false; }
+            if (cm == null) return null;
             IntPtr hmenu = CreatePopupMenu();
-            if (cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL) < 0) { DestroyMenu(hmenu); return; }
+            int hr = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+            if (hr < 0) { App.Log($"Masaüstü menüsü: QueryContextMenu 0x{hr:X8}"); DestroyMenu(hmenu); Marshal.ReleaseComObject(cm); return null; }
             current = cm;
             current2 = cm as IContextMenu2;
             currentMenu = hmenu;
 
             var menu = new ContextMenu { Placement = PlacementMode.MousePoint };
+            if (!full) AddViewItems(menu.Items, view);
             Fill(menu.Items, hmenu, view, pt);
-            if (menu.Items.Count == 0) { Release(); return; }
+            if (menu.Items.Count == 0) { Release(); return null; }
             menu.Closed += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(Release, DispatcherPriority.Background);
             menu.Opened += (_, _) =>
             {
                 // Klavye (ok tuşları, Esc) çalışsın: menü öne gelsin
                 if (PresentationSource.FromVisual(menu) is HwndSource src) Native.ForceForeground(src.Handle);
             };
-            menu.IsOpen = true;
+            return menu;
         }
+        catch (Exception ex) { App.Log(ex); Release(); return null; }
+    }
+
+    static void Open(ContextMenu menu)
+    {
+        try { menu.IsOpen = true; }
         catch (Exception ex) { App.Log(ex); Release(); }
+    }
+
+    static IContextMenu? Try(Func<IContextMenu?> get, string what)
+    {
+        try { return get(); }
+        catch (Exception ex) { App.Log($"Masaüstü menüsü ({what}): {ex.Message}"); return null; }
+    }
+
+    static IContextMenu? FolderMenu()
+    {
+        if (SHGetDesktopFolder(out var desktop) != 0 || desktop == null) return null;
+        Guid iid = IID_IContextMenu;
+        if (desktop.CreateViewObject(GetShellWindow(), ref iid, out var p) != 0 || p == IntPtr.Zero) return null;
+        try { return (IContextMenu)Marshal.GetObjectForIUnknown(p); }
+        finally { Marshal.Release(p); }
+    }
+
+    /// <summary>Klasör menüsünde olmayan, masaüstüne ait öğeler: Yenile ve simgeleri göster/gizle.</summary>
+    static void AddViewItems(ItemCollection items, IntPtr view)
+    {
+        var list = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+        var refresh = new MenuItem { Header = "Yenile", InputGestureText = "F5" };
+        refresh.Click += (_, _) =>
+        {
+            PostMessage(list != IntPtr.Zero ? list : view, 0x0100 /*WM_KEYDOWN*/, (IntPtr)0x74 /*VK_F5*/, IntPtr.Zero);
+            PostMessage(list != IntPtr.Zero ? list : view, 0x0101 /*WM_KEYUP*/, (IntPtr)0x74, IntPtr.Zero);
+        };
+        var icons = new MenuItem { Header = "Masaüstü simgelerini göster", IsCheckable = true, IsChecked = list != IntPtr.Zero && Native.IsWindowVisible(list) };
+        icons.Click += (_, _) => PostMessage(view, 0x0111 /*WM_COMMAND*/, (IntPtr)0x7402, IntPtr.Zero); // Explorer'ın kendi "simgeleri göster" komutu
+        items.Add(refresh);
+        items.Add(icons);
+        items.Add(new Separator());
     }
 
     /// <summary>Masaüstü görünümünün arka plan menüsü (Explorer'daki gerçek görünümden, uzak COM ile).</summary>
