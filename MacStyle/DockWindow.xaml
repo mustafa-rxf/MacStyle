@@ -57,6 +57,7 @@
         <Border CornerRadius="20" BorderThickness="1.2" BorderBrush="{StaticResource GlassEdge}"
                 IsHitTestVisible="False"/>
         <StackPanel x:Name="DockContent" Orientation="Horizontal" Margin="11,0" HorizontalAlignment="Center">
+            <ContentControl x:Name="LaunchpadHost" ContentTemplate="{StaticResource DockItemTemplate}" Focusable="False"/>
             <ItemsControl x:Name="Apps" ItemTemplate="{StaticResource DockItemTemplate}" Focusable="False">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>

@@ -52,6 +52,7 @@ public partial class DockWindow : Window
         Extras.ItemsSource = extras;
         trash = new DockItem { Name = "Çöp Kutusu", IsTrash = true, Launch = "shell:RecycleBinFolder" };
         TrashHost.Content = trash;
+        LaunchpadHost.Content = new DockItem { Name = "Launchpad", IsLaunchpad = true, Icon = LaunchpadWindow.DockIcon() };
 
         refreshSoon.Tick += (_, _) => { refreshSoon.Stop(); RefreshRunning(); };
         refreshLate.Tick += (_, _) => { refreshLate.Stop(); RefreshRunning(); };
@@ -696,6 +697,7 @@ public partial class DockWindow : Window
         if (item == null) return;
         try
         {
+            if (item.IsLaunchpad) { LaunchpadWindow.Toggle(); return; }
             if (item.IsTrash) { Launch(item); return; }
 
             var wins = item.Windows.Where(IsWindow).ToList();
@@ -738,7 +740,7 @@ public partial class DockWindow : Window
     void Item_MouseDown(object sender, MouseButtonEventArgs e)
     {
         // Orta tık: yeni pencere / yeni örnek
-        if (e.ChangedButton == MouseButton.Middle && ItemOf(sender) is { IsTrash: false } item)
+        if (e.ChangedButton == MouseButton.Middle && ItemOf(sender) is { IsTrash: false, IsLaunchpad: false } item)
         {
             Bounce(sender);
             Launch(item);
@@ -816,6 +818,7 @@ public partial class DockWindow : Window
     List<Button> AllButtons()
     {
         var list = new List<Button>();
+        if (FindChild<Button>(LaunchpadHost) is { } lp) list.Add(lp);
         for (int i = 0; i < items.Count; i++)
             if (FindChild<Button>(Apps.ItemContainerGenerator.ContainerFromIndex(i)) is { } b) list.Add(b);
         for (int i = 0; i < extras.Count; i++)
@@ -921,7 +924,9 @@ public partial class DockWindow : Window
         e.Handled = true;
         var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = PlacementMode.Top, VerticalOffset = -4 };
 
-        if (item.IsTrash)
+        if (item.IsLaunchpad)
+            menu.Items.Add(Item("Aç", LaunchpadWindow.Toggle));
+        else if (item.IsTrash)
         {
             menu.Items.Add(Item("Aç", () => Launch(item)));
             menu.Items.Add(Item("Çöp Kutusunu Boşalt…", () => SHEmptyRecycleBin(hwnd, null, 0)));
