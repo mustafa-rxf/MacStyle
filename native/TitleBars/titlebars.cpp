@@ -1,0 +1,609 @@
+// MacStyle — macOS tarzı pencere düğmeleri (trafik ışıkları) ve ortalanmış başlık.
+//
+// Bu DLL, MacStyle'ın kurduğu genel WH_GETMESSAGE kancasıyla diğer uygulamaların süreçlerine yüklenir.
+// Uygun her üst düzey pencerede:
+//   • Windows'un küçült/büyüt/kapat düğmeleri gizlenir (WS_SYSMENU kaldırılır), başlık yazısı ve simgesi
+//     çizilmez (WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON),
+//   • pencereye ait (owned) iki küçük katmanlı pencere eklenir: solda tıklanabilir trafik ışıkları,
+//     ortada fareyi geçiren başlık yazısı. İkisi de pencerenin kendi iş parçacığında yaşar; pencere
+//     hareket ettikçe aynı anda (WM_WINDOWPOSCHANGED) yerleştirilir, gecikme olmaz.
+//
+// Güvenlik:
+//   • Oyunlara, anti-cheat'li süreçlere, tarayıcılara ve kendi başlık çubuğunu çizen uygulamalara
+//     hiç yüklenmez (DllMain FALSE döner → Windows DLL'i o sürece yüklemez).
+//   • Yüklendiği süreçte sabitlenir (pin): kanca kaldırılsa da alt sınıflama yordamı bellekte kalır, çökme olmaz.
+//   • MacStyle kapanınca/çökünce ("Alive" olayı kaybolunca) pencereler eski haline döner.
+//
+// Derleme: native/TitleBars/build.sh (MinGW) — çıktı MacStyle/Native/MacStyleTitleBars.dll
+
+#ifndef UNICODE
+#define UNICODE
+#endif
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <commctrl.h>
+#include <uxtheme.h>
+#include <dwmapi.h>
+#include <algorithm>
+#include <cwchar>
+#include <cwctype>
+#include <gdiplus.h>
+
+using namespace Gdiplus;
+
+namespace {
+
+HINSTANCE g_inst;
+bool g_allowed;                 // bu süreçte çalışabilir mi
+UINT g_msgAttach, g_msgDetach;  // MacStyle'ın tüm pencerelere gönderdiği mesajlar
+const UINT_PTR SubclassId = 0x4D435442; // 'MCTB'
+const wchar_t PropBar[] = L"MacStyle.TitleBar";
+const wchar_t PropSkip[] = L"MacStyle.TitleBar.Skip";
+const wchar_t AliveEvent[] = L"Local\\MacStyle.TitleBars.Alive";
+const wchar_t LightsClass[] = L"MacStyle.TitleBars.Lights";
+const wchar_t TitleClass[] = L"MacStyle.TitleBars.Title";
+
+ULONG_PTR g_gdiplus;
+bool g_classes;
+
+// Bir pencerenin trafik ışığı durumu
+struct Bar
+{
+    HWND target = nullptr, lights = nullptr, title = nullptr;
+    LONG_PTR removedStyle = 0;  // kaldırdığımız stil bitleri (geri eklemek için)
+    bool active = true, hover = false;
+    int pressed = -1;           // basılı düğme (0 kapat, 1 küçült, 2 büyüt)
+    float scale = 1;
+    RECT frame{};               // görünen pencere çerçevesi (ekran pikseli)
+    int caption = 0;            // başlık çubuğu yüksekliği (piksel)
+    int drawnW = 0, drawnH = 0; // son çizildiği boyut: sadece taşındıysa yeniden çizilmez
+    float drawnScale = 0;
+};
+
+// ---------------------------------------------------------------- Hangi süreçler
+
+bool ContainsI(const wchar_t* hay, const wchar_t* needle)
+{
+    size_t n = wcslen(needle);
+    for (const wchar_t* p = hay; *p; ++p)
+        if (_wcsnicmp(p, needle, n) == 0) return true;
+    return false;
+}
+
+// Oyunlar ve anti-cheat: DLL'in bu süreçlere hiç yüklenmemesi gerekir.
+bool IsExcludedProcess()
+{
+    wchar_t path[MAX_PATH * 2] = {};
+    if (!GetModuleFileNameW(nullptr, path, MAX_PATH * 2)) return true;
+    const wchar_t* exe = wcsrchr(path, L'\\');
+    exe = exe ? exe + 1 : path;
+
+    // Oyun mağazalarının kurulum klasörleri
+    static const wchar_t* dirs[] = {
+        L"\\steamapps\\", L"\\Epic Games\\", L"\\Riot Games\\", L"\\XboxGames\\", L"\\EA Games\\",
+        L"\\Electronic Arts\\", L"\\Ubisoft\\", L"\\Battle.net\\", L"\\Blizzard\\", L"\\GOG Galaxy\\",
+        L"\\Rockstar Games\\", L"\\FACEIT\\", L"\\EasyAntiCheat", L"\\BattlEye\\", L"\\WindowsApps\\",
+    };
+    for (auto d : dirs) if (ContainsI(path, d)) return true;
+
+    // Kendi başlık çubuğunu çizen ya da dokunulmaması gereken programlar
+    static const wchar_t* exes[] = {
+        L"MacStyle.exe", L"explorer.exe", L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"LogonUI.exe",
+        L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"SearchHost.exe", L"SearchApp.exe",
+        L"TextInputHost.exe", L"ApplicationFrameHost.exe", L"SystemSettings.exe", L"LockApp.exe",
+        L"chrome.exe", L"msedge.exe", L"msedgewebview2.exe", L"firefox.exe", L"opera.exe", L"brave.exe",
+        L"vivaldi.exe", L"Discord.exe", L"Spotify.exe", L"Code.exe", L"Teams.exe", L"ms-teams.exe",
+        L"slack.exe", L"WhatsApp.exe", L"Telegram.exe", L"steam.exe", L"steamwebhelper.exe",
+        L"EpicGamesLauncher.exe", L"RiotClientServices.exe", L"RiotClientUx.exe", L"LeagueClient.exe",
+        L"LeagueClientUx.exe", L"vgc.exe", L"vgtray.exe", L"EADesktop.exe", L"Battle.net.exe",
+        L"FACEIT.exe", L"faceitclient.exe", L"obs64.exe", L"WINWORD.EXE", L"EXCEL.EXE", L"POWERPNT.EXE",
+        L"OUTLOOK.EXE", L"ONENOTE.EXE", L"devenv.exe", L"WindowsTerminal.exe", L"conhost.exe",
+        L"OpenConsole.exe", L"Taskmgr.exe", L"mmc.exe",
+    };
+    for (auto e : exes) if (_wcsicmp(exe, e) == 0) return true;
+
+    // Oyun motoru / oyun kütüphanesi / anti-cheat yüklü süreç = oyun
+    static const wchar_t* modules[] = {
+        L"d3d12.dll", L"vulkan-1.dll", L"xinput1_3.dll", L"xinput1_4.dll", L"xinput9_1_0.dll",
+        L"steam_api64.dll", L"EOSSDK-Win64-Shipping.dll", L"EasyAntiCheat_x64.dll", L"EasyAntiCheat_EOS.dll",
+        L"BEClient_x64.dll", L"GameOverlayRenderer64.dll", L"UnityPlayer.dll", L"d3dx9_43.dll",
+        L"GFSDK_Aftermath_Lib.x64.dll", L"nvngx_dlss.dll",
+    };
+    for (auto m : modules) if (GetModuleHandleW(m)) return true;
+    return false;
+}
+
+// ---------------------------------------------------------------- Ölçüler
+
+bool Measure(Bar* b)
+{
+    HWND h = b->target;
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &b->frame, sizeof(RECT))))
+        GetWindowRect(h, &b->frame);
+    POINT client{0, 0};
+    if (!ClientToScreen(h, &client)) return false;
+    b->caption = client.y - b->frame.top;
+    UINT dpi = GetDpiForWindow(h);
+    b->scale = (dpi ? dpi : 96) / 96.0f;
+    return b->caption > 0;
+}
+
+// Standart başlık çubuğu yüksekliği (bu DPI'da); kendi başlığını çizen uygulamaları ayırt etmek için
+int ExpectedCaption(HWND h)
+{
+    UINT dpi = GetDpiForWindow(h);
+    if (!dpi) dpi = 96;
+    return GetSystemMetricsForDpi(SM_CYCAPTION, dpi);
+}
+
+bool IsDarkCaption(HWND h)
+{
+    BOOL dark = FALSE;
+    if (SUCCEEDED(DwmGetWindowAttribute(h, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark)))) return dark != FALSE;
+    if (SUCCEEDED(DwmGetWindowAttribute(h, 19 /*Win10 1809-1909*/, &dark, sizeof(dark)))) return dark != FALSE;
+    return false;
+}
+
+// ---------------------------------------------------------------- Çizim
+
+// 32 bit önceden çarpılmış alfalı bitmap üzerinde çizip katmanlı pencereyi günceller
+template <typename Paint>
+void Present(HWND wnd, int x, int y, int w, int h, Paint paint)
+{
+    if (w <= 0 || h <= 0) return;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !mem) { if (dib) DeleteObject(dib); if (mem) DeleteDC(mem); ReleaseDC(nullptr, screen); return; }
+    HGDIOBJ old = SelectObject(mem, dib);
+    {
+        Bitmap canvas(w, h, w * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+        Graphics g(&canvas);
+        g.Clear(Color(0, 0, 0, 0));
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHalf);
+        paint(g);
+    }
+    POINT dst{x, y}, src{0, 0};
+    SIZE size{w, h};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(wnd, screen, &dst, &size, mem, &src, 0, &blend, ULW_ALPHA);
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+}
+
+const float Diameter = 12, Gap = 8, LeftMargin = 12;
+
+// Trafik ışıkları penceresinin boyu (genişlik)
+int LightsWidth(const Bar* b) { return (int)((LeftMargin + 3 * Diameter + 2 * Gap + 6) * b->scale); }
+
+int HitLight(const Bar* b, int x)
+{
+    float s = b->scale;
+    for (int i = 0; i < 3; ++i)
+    {
+        float left = (LeftMargin + i * (Diameter + Gap) - Gap / 2) * s;
+        if (x >= left && x < left + (Diameter + Gap) * s) return i;
+    }
+    return -1;
+}
+
+bool ButtonEnabled(const Bar* b, int i)
+{
+    LONG_PTR style = GetWindowLongPtrW(b->target, GWL_STYLE);
+    if (i == 1) return (style & WS_MINIMIZEBOX) != 0;
+    if (i == 2) return (style & WS_MAXIMIZEBOX) != 0;
+    return true;
+}
+
+void RenderLights(Bar* b)
+{
+    if (!b->lights) return;
+    int w = LightsWidth(b), h = b->caption;
+    float s = b->scale, d = Diameter * s;
+    bool dark = IsDarkCaption(b->target);
+    Present(b->lights, b->frame.left, b->frame.top, w, h, [&](Graphics& g)
+    {
+        // macOS renkleri: kapat, küçült, büyüt
+        static const Color fills[3] = {Color(255, 0xFF, 0x5F, 0x57), Color(255, 0xFE, 0xBC, 0x2E), Color(255, 0x28, 0xC8, 0x40)};
+        static const Color rims[3] = {Color(255, 0xE2, 0x46, 0x3F), Color(255, 0xE1, 0xA1, 0x16), Color(255, 0x1A, 0xAB, 0x29)};
+        static const Color glyphs[3] = {Color(230, 0x4D, 0x00, 0x00), Color(230, 0x98, 0x57, 0x12), Color(230, 0x00, 0x65, 0x00)};
+        Color idle = dark ? Color(255, 0x5A, 0x5A, 0x5F) : Color(255, 0xD0, 0xD0, 0xD3);
+        Color idleRim = dark ? Color(255, 0x4A, 0x4A, 0x4F) : Color(255, 0xB8, 0xB8, 0xBC);
+        float cy = h / 2.0f;
+        for (int i = 0; i < 3; ++i)
+        {
+            float x = (LeftMargin + i * (Diameter + Gap)) * s;
+            bool enabled = ButtonEnabled(b, i);
+            bool colored = enabled && (b->active || b->hover);
+            Color fill = colored ? fills[i] : idle, rim = colored ? rims[i] : idleRim;
+            if (colored && b->pressed == i)
+                fill = Color(255, (BYTE)(fill.GetR() * 0.8), (BYTE)(fill.GetG() * 0.8), (BYTE)(fill.GetB() * 0.8));
+            SolidBrush br(fill);
+            g.FillEllipse(&br, x, cy - d / 2, d, d);
+            Pen rp(rim, 0.6f * s);
+            g.DrawEllipse(&rp, x + 0.3f * s, cy - d / 2 + 0.3f * s, d - 0.6f * s, d - 0.6f * s);
+            if (!(b->hover && enabled)) continue;
+
+            // Üzerine gelince işaretler: ×, −, büyüt (iki üçgen)
+            float cx = x + d / 2, r = d * 0.24f;
+            Pen gp(glyphs[i], 1.1f * s);
+            gp.SetStartCap(LineCapRound);
+            gp.SetEndCap(LineCapRound);
+            if (i == 0)
+            {
+                g.DrawLine(&gp, cx - r, cy - r, cx + r, cy + r);
+                g.DrawLine(&gp, cx - r, cy + r, cx + r, cy - r);
+            }
+            else if (i == 1)
+                g.DrawLine(&gp, cx - r * 1.25f, cy, cx + r * 1.25f, cy);
+            else
+            {
+                SolidBrush gb(glyphs[i]);
+                float a = d * 0.29f;
+                PointF t1[3] = {PointF(cx - a, cy - a + 0.2f * s), PointF(cx + a * 0.45f, cy - a + 0.2f * s), PointF(cx - a, cy + a * 0.45f)};
+                PointF t2[3] = {PointF(cx + a, cy + a - 0.2f * s), PointF(cx - a * 0.45f, cy + a - 0.2f * s), PointF(cx + a, cy - a * 0.45f)};
+                g.FillPolygon(&gb, t1, 3);
+                g.FillPolygon(&gb, t2, 3);
+            }
+        }
+    });
+}
+
+void RenderTitle(Bar* b)
+{
+    if (!b->title) return;
+    int lw = LightsWidth(b);
+    int fullW = b->frame.right - b->frame.left;
+    int w = fullW - 2 * lw, h = b->caption;
+    if (w < 40) { ShowWindow(b->title, SW_HIDE); return; }
+    wchar_t text[512] = {};
+    GetWindowTextW(b->target, text, 512);
+    bool dark = IsDarkCaption(b->target);
+    float s = b->scale;
+    Present(b->title, b->frame.left + lw, b->frame.top, w, h, [&](Graphics& g)
+    {
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        BYTE alpha = b->active ? 225 : 120;
+        SolidBrush br(dark ? Color(alpha, 255, 255, 255) : Color(alpha, 0x1D, 0x1D, 0x1F));
+        Font semibold(L"Segoe UI Semibold", 12.0f * s, FontStyleRegular, UnitPixel);
+        Font bold(L"Segoe UI", 12.0f * s, FontStyleBold, UnitPixel);
+        Font* font = semibold.GetLastStatus() == Ok ? &semibold : &bold;
+        StringFormat fmt;
+        fmt.SetAlignment(StringAlignmentCenter);
+        fmt.SetLineAlignment(StringAlignmentCenter);
+        fmt.SetTrimming(StringTrimmingEllipsisCharacter);
+        fmt.SetFormatFlags(StringFormatFlagsNoWrap);
+        RectF area(0, 0, (REAL)w, (REAL)h);
+        g.DrawString(text, -1, font, area, &fmt, &br);
+    });
+    ShowWindow(b->title, SW_SHOWNOACTIVATE);
+}
+
+void Place(Bar* b, bool redraw = false)
+{
+    HWND h = b->target;
+    bool show = IsWindowVisible(h) && !IsIconic(h) && Measure(b) && b->caption >= ExpectedCaption(h) * 0.6;
+    if (!show)
+    {
+        ShowWindow(b->lights, SW_HIDE);
+        ShowWindow(b->title, SW_HIDE);
+        b->drawnW = 0;
+        return;
+    }
+    int w = b->frame.right - b->frame.left;
+    if (!redraw && w == b->drawnW && b->caption == b->drawnH && b->scale == b->drawnScale && IsWindowVisible(b->lights))
+    {
+        // Sadece taşındı (sürükleme): yeniden çizmeden yerine koy
+        const UINT f = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        SetWindowPos(b->lights, nullptr, b->frame.left, b->frame.top, 0, 0, f);
+        if (IsWindowVisible(b->title)) SetWindowPos(b->title, nullptr, b->frame.left + LightsWidth(b), b->frame.top, 0, 0, f);
+        return;
+    }
+    b->drawnW = w; b->drawnH = b->caption; b->drawnScale = b->scale;
+    RenderLights(b);
+    ShowWindow(b->lights, SW_SHOWNOACTIVATE);
+    RenderTitle(b);
+}
+
+// ---------------------------------------------------------------- Pencereler
+
+void Detach(Bar* b);
+
+LRESULT CALLBACK LightsProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    auto* b = reinterpret_cast<Bar*>(GetWindowLongPtrW(w, GWLP_USERDATA));
+    switch (msg)
+    {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE; // tıklayınca odağı çalmasın
+    case WM_MOUSEMOVE:
+        if (b && !b->hover)
+        {
+            b->hover = true;
+            TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, w, 0};
+            TrackMouseEvent(&t);
+            RenderLights(b);
+        }
+        return 0;
+    case WM_MOUSELEAVE:
+        if (b && GetCapture() != w) { b->hover = false; b->pressed = -1; RenderLights(b); }
+        return 0;
+    case WM_LBUTTONDOWN:
+        if (b)
+        {
+            int i = HitLight(b, (short)LOWORD(lp));
+            if (i >= 0 && ButtonEnabled(b, i)) { b->pressed = i; SetCapture(w); RenderLights(b); }
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (b && b->pressed >= 0)
+        {
+            int i = b->pressed;
+            b->pressed = -1;
+            ReleaseCapture();
+            POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            RECT rc;
+            GetClientRect(w, &rc);
+            bool inside = PtInRect(&rc, p) && HitLight(b, p.x) == i;
+            if (!inside) { b->hover = false; RenderLights(b); return 0; }
+            HWND t = b->target;
+            WPARAM cmd = i == 0 ? SC_CLOSE : i == 1 ? SC_MINIMIZE : (IsZoomed(t) ? SC_RESTORE : SC_MAXIMIZE);
+            b->hover = false;
+            RenderLights(b);
+            PostMessageW(t, WM_SYSCOMMAND, cmd, 0);
+        }
+        return 0;
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(w, GWLP_USERDATA, 0);
+        break;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
+void RegisterClasses()
+{
+    if (g_classes) return;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.hInstance = g_inst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpfnWndProc = LightsProc;
+    wc.lpszClassName = LightsClass;
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpszClassName = TitleClass;
+    RegisterClassExW(&wc);
+    g_classes = true;
+}
+
+bool MacStyleAlive()
+{
+    HANDLE e = OpenEventW(SYNCHRONIZE, FALSE, AliveEvent);
+    if (!e) return false;
+    CloseHandle(e);
+    return true;
+}
+
+LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref)
+{
+    auto* b = reinterpret_cast<Bar*>(ref);
+    switch (msg)
+    {
+    case WM_NCDESTROY:
+    {
+        RemoveWindowSubclass(h, TargetProc, SubclassId);
+        RemovePropW(h, PropBar);
+        delete b; // sahipli pencereler (ışıklar, başlık) sahibiyle birlikte zaten yok edildi
+        return DefSubclassProc(h, msg, wp, lp);
+    }
+    case WM_WINDOWPOSCHANGED:
+    case WM_SIZE:
+    case WM_DPICHANGED:
+    case WM_SHOWWINDOW:
+    {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        if (msg == WM_SHOWWINDOW && !wp) { ShowWindow(b->lights, SW_HIDE); ShowWindow(b->title, SW_HIDE); }
+        else Place(b);
+        return r;
+    }
+    case WM_NCACTIVATE:
+    {
+        b->active = wp != FALSE;
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        if (IsWindowVisible(b->lights)) { RenderLights(b); RenderTitle(b); }
+        return r;
+    }
+    case WM_ACTIVATE:
+        // MacStyle kapandı ya da çöktü: eski haline dön
+        if (LOWORD(wp) != WA_INACTIVE && !MacStyleAlive()) PostMessageW(h, g_msgDetach, 0, 0);
+        break;
+    case WM_SETTEXT:
+    {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        if (IsWindowVisible(b->title)) RenderTitle(b);
+        return r;
+    }
+    case WM_STYLECHANGED:
+    {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        // Uygulama düğmeleri geri getirdiyse yeniden gizle (stil değişince bir kez daha gelir ama bitsiz)
+        auto* ss = reinterpret_cast<STYLESTRUCT*>(lp);
+        if (wp == (WPARAM)GWL_STYLE && (ss->styleNew & WS_SYSMENU))
+        {
+            b->removedStyle |= WS_SYSMENU;
+            SetWindowLongPtrW(h, GWL_STYLE, ss->styleNew & ~WS_SYSMENU);
+            SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        return r;
+    }
+    case WM_THEMECHANGED:
+    case WM_SETTINGCHANGE:
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+    {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        if (IsWindowVisible(b->lights)) Place(b, true);
+        return r;
+    }
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+void Attach(HWND h)
+{
+    if (GetPropW(h, PropBar) || GetPropW(h, PropSkip)) return;
+    if (GetAncestor(h, GA_ROOT) != h) return;
+
+    LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    wchar_t cls[64] = {};
+    GetClassNameW(h, cls, 64);
+    bool unsuitable =
+        (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU) ||
+        (ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) ||
+        !wcscmp(cls, L"ApplicationFrameWindow") || !wcscmp(cls, L"Windows.UI.Core.CoreWindow") ||
+        !wcscmp(cls, L"ConsoleWindowClass") || !wcsncmp(cls, L"Chrome_WidgetWin", 16) ||
+        !wcscmp(cls, L"MozillaWindowClass") || !wcscmp(cls, LightsClass) || !wcscmp(cls, TitleClass);
+    if (unsuitable) { SetPropW(h, PropSkip, (HANDLE)1); return; }
+
+    // Henüz görünmüyor: sonra tekrar denenecek
+    if (!IsWindowVisible(h) || IsIconic(h)) return;
+
+    Bar probe;
+    probe.target = h;
+    if (!Measure(&probe)) return;
+    int expected = ExpectedCaption(h);
+    // Başlığı kendisi çizen (çerçeveyi istemci alanına genişleten) uygulama: dokunma
+    if (probe.caption < expected * 0.6 || probe.caption > expected * 3) { SetPropW(h, PropSkip, (HANDLE)1); return; }
+    if (!MacStyleAlive()) return;
+
+    if (!g_gdiplus)
+    {
+        GdiplusStartupInput in;
+        if (GdiplusStartup(&g_gdiplus, &in, nullptr) != Ok) { g_gdiplus = 0; return; }
+    }
+    RegisterClasses();
+
+    auto* b = new Bar(probe);
+    b->active = GetForegroundWindow() == h;
+    DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    b->lights = CreateWindowExW(exStyle, LightsClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
+    b->title = CreateWindowExW(exStyle | WS_EX_TRANSPARENT, TitleClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
+    if (!b->lights || !b->title || !SetWindowSubclass(h, TargetProc, SubclassId, reinterpret_cast<DWORD_PTR>(b)))
+    {
+        if (b->lights) DestroyWindow(b->lights);
+        if (b->title) DestroyWindow(b->title);
+        delete b;
+        SetPropW(h, PropSkip, (HANDLE)1);
+        return;
+    }
+    SetWindowLongPtrW(b->lights, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(b));
+    SetPropW(h, PropBar, b);
+
+    // Windows'un düğmelerini, başlık yazısını ve simgesini gizle
+    b->removedStyle = style & WS_SYSMENU;
+    SetWindowLongPtrW(h, GWL_STYLE, style & ~WS_SYSMENU);
+    WTA_OPTIONS opt{WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON, WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON};
+    SetWindowThemeAttribute(h, WTA_NONCLIENT, &opt, sizeof(opt));
+    SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    Place(b);
+}
+
+void Detach(Bar* b)
+{
+    HWND h = b->target;
+    RemoveWindowSubclass(h, TargetProc, SubclassId);
+    RemovePropW(h, PropBar);
+    if (b->lights) DestroyWindow(b->lights);
+    if (b->title) DestroyWindow(b->title);
+    if (b->removedStyle) SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | b->removedStyle);
+    WTA_OPTIONS opt{0, WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON};
+    SetWindowThemeAttribute(h, WTA_NONCLIENT, &opt, sizeof(opt));
+    SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    delete b;
+}
+
+BOOL CALLBACK AttachEach(HWND h, LPARAM) { Attach(h); return TRUE; }
+
+BOOL CALLBACK DetachEach(HWND h, LPARAM)
+{
+    if (auto* b = static_cast<Bar*>(GetPropW(h, PropBar))) Detach(b);
+    RemovePropW(h, PropSkip); // tekrar açılınca yeniden değerlendirilsin
+    return TRUE;
+}
+
+// Aynı pencere için her mesajda yeniden değerlendirme yapma (iş parçacığı başına küçük önbellek)
+thread_local HWND t_lastRoot;
+thread_local DWORD t_lastTry;
+
+} // namespace
+
+// ---------------------------------------------------------------- Kanca
+
+extern "C" __declspec(dllexport) LRESULT CALLBACK GetMsgProc(int code, WPARAM wp, LPARAM lp)
+{
+    if (code == HC_ACTION && g_allowed && wp == PM_REMOVE)
+    {
+        if (!g_msgAttach)
+        {
+            g_msgAttach = RegisterWindowMessageW(L"MacStyle.TitleBars.Attach");
+            g_msgDetach = RegisterWindowMessageW(L"MacStyle.TitleBars.Detach");
+        }
+        auto* m = reinterpret_cast<MSG*>(lp);
+        if (m->message == g_msgDetach)
+        {
+            EnumThreadWindows(GetCurrentThreadId(), DetachEach, 0);
+            t_lastRoot = nullptr;
+        }
+        else if (m->message == g_msgAttach)
+        {
+            EnumThreadWindows(GetCurrentThreadId(), AttachEach, 0);
+        }
+        else if (m->hwnd)
+        {
+            HWND root = GetAncestor(m->hwnd, GA_ROOT);
+            DWORD now = GetTickCount();
+            // Aynı pencere: en fazla yarım saniyede bir yeniden dene (görünür olmasını bekleyenler için)
+            if (root && (root != t_lastRoot || now - t_lastTry > 500))
+            {
+                t_lastRoot = root;
+                t_lastTry = now;
+                if (!GetPropW(root, PropBar) && !GetPropW(root, PropSkip)) Attach(root);
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
+{
+    if (reason != DLL_PROCESS_ATTACH) return TRUE;
+    g_inst = inst;
+    DisableThreadLibraryCalls(inst);
+
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    const wchar_t* exe = wcsrchr(path, L'\\');
+    exe = exe ? exe + 1 : path;
+    // MacStyle kancayı kurmak için DLL'i kendisi de yükler: orada yüklenmeli ama çalışmamalı
+    if (_wcsicmp(exe, L"MacStyle.exe") == 0) { g_allowed = false; return TRUE; }
+
+    // Oyun, anti-cheat, tarayıcı...: bu sürece hiç yüklenme
+    if (IsExcludedProcess()) return FALSE;
+
+    // Kanca kaldırılsa da DLL bu süreçten atılmasın: alt sınıflama yordamı hep geçerli kalsın
+    HMODULE self;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                       reinterpret_cast<LPCWSTR>(&DllMain), &self);
+    g_allowed = true;
+    return TRUE;
+}

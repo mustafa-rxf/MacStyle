@@ -172,6 +172,7 @@ public partial class App : Application
         Perf("dock shown");
         if (PerfOn) { using var pr = System.Diagnostics.Process.GetCurrentProcess(); Perf($"mem bar+dock: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB"); }
         Widgets.Start();
+        TitleBars.Start();
         WarmUp();
     }
 
@@ -204,6 +205,7 @@ public partial class App : Application
         bar?.Close();
         dock?.Close();
         AppSwitcher.Stop();
+        try { TitleBars.Shutdown(); } catch (Exception ex) { Log(ex); }
         TaskbarHider.Restore();
     }
 

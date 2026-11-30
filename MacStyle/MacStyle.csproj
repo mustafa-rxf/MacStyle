@@ -35,6 +35,8 @@
   <ItemGroup>
     <!-- Menüden seçilebilen duvar kağıtları (tools/wallpapers.py ile üretildi) -->
     <None Include="Wallpapers\*.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Mac pencere düğmeleri: diğer uygulamalara yüklenen yerel DLL (kaynak: native/TitleBars, derleme: build.sh) -->
+    <None Include="Native\MacStyleTitleBars.dll" Link="MacStyleTitleBars.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
