@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace MacStyle;
@@ -22,7 +23,19 @@ internal sealed class NotificationCenterWindow : Window
     readonly TextBlock status;
     readonly Button permission, clear;
     readonly DispatcherTimer poll = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
-    readonly List<(NotificationItem Item, TextBlock Time)> shown = new();
+    /// <summary>Ekrandaki kartlar (bildirim kimliğine göre). Liste baştan kurulmaz; sadece değişenler eklenip çıkarılır.</summary>
+    readonly Dictionary<uint, Shown> shown = new();
+    sealed class Shown
+    {
+        public required NotificationItem Item;
+        public required FrameworkElement Wrapper;
+        public required TextBlock Time;
+        public bool Leaving;
+    }
+    readonly List<FrameworkElement> widgets = new();
+    static readonly IEasingFunction EaseOut = new QuinticEase { EasingMode = EasingMode.EaseOut };
+    static readonly IEasingFunction EaseInOut = new CubicEase { EasingMode = EasingMode.EaseInOut };
+    const double CardWidth = PanelWidth - 2 * Gap;
     NotificationFeed.Access access = NotificationFeed.Access.Denied;
     bool reading;
 
@@ -50,7 +63,7 @@ internal sealed class NotificationCenterWindow : Window
         clear = SmallButton("Temizle");
         clear.HorizontalAlignment = HorizontalAlignment.Right;
         clear.Visibility = Visibility.Collapsed;
-        clear.Click += (_, _) => { NotificationFeed.Clear(); _ = ReloadAsync(); };
+        clear.Click += (_, _) => ClearAll();
         header.Children.Add(clear);
         content.Children.Add(header);
 
@@ -80,6 +93,7 @@ internal sealed class NotificationCenterWindow : Window
         calendar.ToolTip = "Takvimi aç";
         calendar.MouseLeftButtonUp += (_, _) => MenuBarWindow.Instance?.OpenCalendar();
         content.Children.Add(calendar);
+        widgets.Add(calendar);
         var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Gap) });
@@ -90,6 +104,7 @@ internal sealed class NotificationCenterWindow : Window
         row.Children.Add(weather);
         row.Children.Add(system);
         content.Children.Add(row);
+        widgets.Add(row);
 
         root.Children.Add(content);
         Content = root;
@@ -99,6 +114,10 @@ internal sealed class NotificationCenterWindow : Window
         IsVisibleChanged += (_, e) => { if (!(bool)e.NewValue) poll.Stop(); };
         PopupPanel.OnOpen(this, async () =>
         {
+            // macOS gibi: kartlar ve widget'lar sağdan sırayla kayarak gelir
+            int i = 0;
+            foreach (var s in shown.Values.Where(s => !s.Leaving)) SlideIn(s.Wrapper, i++ * 35);
+            foreach (var w in widgets) SlideIn(w, i++ * 35);
             access = await NotificationFeed.EnsureAccessAsync();
             await ReloadAsync();
             if (access == NotificationFeed.Access.Allowed && IsVisible) poll.Start();
@@ -135,7 +154,7 @@ internal sealed class NotificationCenterWindow : Window
         {
             if (access != NotificationFeed.Access.Allowed)
             {
-                list.Children.Clear();
+                foreach (var sh in shown.Values) list.Children.Remove(sh.Wrapper);
                 shown.Clear();
                 clear.Visibility = Visibility.Collapsed;
                 status.Visibility = Visibility.Visible;
@@ -147,25 +166,144 @@ internal sealed class NotificationCenterWindow : Window
             }
             permission.Visibility = Visibility.Collapsed;
 
-            var items = await NotificationFeed.ReadAsync();
-            // Liste değişmediyse sadece "5 dk önce" yazılarını tazele
-            if (items.Select(i => i.Id).SequenceEqual(shown.Select(s => s.Item.Id)))
+            var items = (await NotificationFeed.ReadAsync()).Take(40).ToList();
+            var ids = items.Select(x => x.Id).ToHashSet();
+            // Gidenler: kayarak çıkar
+            foreach (var sh in shown.Values.ToList())
+                if (!ids.Contains(sh.Item.Id) && !sh.Leaving) Remove(sh, 0);
+            // Gelenler: en yenisi en üstte, kayarak girer
+            int index = 0;
+            foreach (var item in items)
             {
-                foreach (var (item, time) in shown) time.Text = Ago(item.Time);
-                return;
+                if (shown.TryGetValue(item.Id, out var existing))
+                {
+                    existing.Time.Text = Ago(item.Time); // "5 dk önce" yazısı tazelenir
+                    index = list.Children.IndexOf(existing.Wrapper) + 1;
+                    continue;
+                }
+                var added = Card(item);
+                shown[item.Id] = added;
+                list.Children.Insert(Math.Min(index, list.Children.Count), added.Wrapper);
+                index++;
+                AnimateIn(added.Wrapper);
             }
-            list.Children.Clear();
-            shown.Clear();
-            foreach (var item in items.Take(40)) list.Children.Add(Card(item));
-            clear.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            status.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            status.Text = "Bildirim yok";
+            UpdateEmpty();
         }
         catch (Exception ex) { App.Log(ex); }
         finally { reading = false; }
     }
 
-    Border Card(NotificationItem item)
+    void UpdateEmpty()
+    {
+        bool any = shown.Values.Any(x => !x.Leaving);
+        clear.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+        status.Text = "Bildirim yok";
+        var target = any ? Visibility.Collapsed : Visibility.Visible;
+        if (status.Visibility == target) return;
+        status.Visibility = target;
+        if (target == Visibility.Visible)
+            status.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(250)) { BeginTime = TimeSpan.FromMilliseconds(150) });
+    }
+
+    // ---------------------------------------------------------------- Animasyonlar
+    // Cam arka plan animasyon boyunca her karede yeniden hesaplanmaz (takılmanın sebebi buydu);
+    // son boyuta göre bir kez hazırlanır, bitince bir kez tazelenir.
+
+    void AnimateHeight(FrameworkElement el, double from, double to, int ms, int delay, Action? done = null)
+    {
+        Backdrop.Suspend(this);
+        Backdrop.PrepareResize(this, to - from);
+        el.ClipToBounds = true;
+        var a = new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(ms))
+        {
+            EasingFunction = EaseInOut, FillBehavior = FillBehavior.HoldEnd, BeginTime = TimeSpan.FromMilliseconds(delay),
+        };
+        a.Completed += (_, _) =>
+        {
+            el.BeginAnimation(HeightProperty, null);
+            el.Height = double.NaN;
+            el.ClipToBounds = false;
+            Backdrop.Resume(this);
+            done?.Invoke();
+        };
+        el.Height = from; // gecikme süresince eski boyda kalsın
+        el.BeginAnimation(HeightProperty, a);
+    }
+
+    static double NaturalHeight(FrameworkElement el)
+    {
+        el.Measure(new Size(CardWidth, double.PositiveInfinity));
+        return el.DesiredSize.Height;
+    }
+
+    static TranslateTransform Move(FrameworkElement el)
+    {
+        if (el.RenderTransform is TranslateTransform t && !t.IsFrozen) return t;
+        t = new TranslateTransform();
+        el.RenderTransform = t;
+        return t;
+    }
+
+    /// <summary>Yeni bildirim: yer açılır, kart sağdan kayıp belirir.</summary>
+    void AnimateIn(FrameworkElement wrapper)
+    {
+        if (!IsVisible) return; // panel kapalıyken eklenen: açılışta zaten kayarak gelir
+        double h = NaturalHeight(wrapper);
+        wrapper.Opacity = 0;
+        AnimateHeight(wrapper, 0, h, 260, 0);
+        var move = Move(wrapper);
+        move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(48, 0, TimeSpan.FromMilliseconds(420)) { EasingFunction = EaseOut, BeginTime = TimeSpan.FromMilliseconds(60) });
+        wrapper.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)) { BeginTime = TimeSpan.FromMilliseconds(60) });
+    }
+
+    /// <summary>Panel açılırken: sağdan kısa bir kayma ve belirme (yükseklik değişmez, cam hesaplanmaz).</summary>
+    static void SlideIn(FrameworkElement el, int delay)
+    {
+        var move = Move(el);
+        var d = TimeSpan.FromMilliseconds(delay);
+        el.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(280)) { BeginTime = d, FillBehavior = FillBehavior.Stop });
+        el.Opacity = 1;
+        move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(36, 0, TimeSpan.FromMilliseconds(460)) { EasingFunction = EaseOut, BeginTime = d });
+    }
+
+    /// <summary>Kart kapanır: sağa kayıp solar, sonra yeri yumuşakça kapanır.</summary>
+    void Remove(Shown sh, int delay)
+    {
+        if (sh.Leaving) return;
+        sh.Leaving = true;
+        var w = sh.Wrapper;
+        w.IsHitTestVisible = false;
+        if (!IsVisible)
+        {
+            list.Children.Remove(w);
+            shown.Remove(sh.Item.Id);
+            return;
+        }
+        var d = TimeSpan.FromMilliseconds(delay);
+        var slide = new DoubleAnimation(0, CardWidth * 0.6, TimeSpan.FromMilliseconds(230))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }, BeginTime = d,
+        };
+        Move(w).BeginAnimation(TranslateTransform.XProperty, slide);
+        w.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(200)) { BeginTime = d });
+        AnimateHeight(w, w.ActualHeight, 0, 220, delay + 170, () =>
+        {
+            list.Children.Remove(w);
+            if (shown.TryGetValue(sh.Item.Id, out var cur) && cur == sh) shown.Remove(sh.Item.Id);
+        });
+        UpdateEmpty();
+    }
+
+    /// <summary>Temizle: kartlar yukarıdan aşağı sırayla kayarak çıkar.</summary>
+    void ClearAll()
+    {
+        int i = 0;
+        foreach (var w in list.Children.OfType<FrameworkElement>().ToList())
+            if (shown.Values.FirstOrDefault(x => x.Wrapper == w) is { Leaving: false } sh) Remove(sh, i++ * 45);
+        NotificationFeed.Clear();
+    }
+
+    Shown Card(NotificationItem item)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
@@ -216,11 +354,11 @@ internal sealed class NotificationCenterWindow : Window
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
 
-        // Üzerine gelince sol üstte kapatma düğmesi
+        // Üzerine gelince sol üstte kapatma düğmesi (yumuşakça belirir)
         var close = new Border
         {
             Width = 20, Height = 20, CornerRadius = new CornerRadius(10), HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(-16, -14, 0, 0), Visibility = Visibility.Hidden,
+            VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(-16, -14, 0, 0), Opacity = 0, IsHitTestVisible = false,
             Cursor = Cursors.Hand, ToolTip = "Kapat",
             Child = new TextBlock { Text = "", FontFamily = (FontFamily)Application.Current.Resources["IconFont"], FontSize = 8,
                                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
@@ -231,28 +369,50 @@ internal sealed class NotificationCenterWindow : Window
         Grid.SetColumnSpan(close, 2);
         grid.Children.Add(close);
 
-        var card = new Border { Child = grid, Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(18), Cursor = Cursors.Hand };
+        var card = new Border { Child = grid, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(18), Cursor = Cursors.Hand };
         card.SetResourceReference(StyleProperty, "Tile");
         card.Padding = new Thickness(12, 10, 12, 10);
         card.CornerRadius = new CornerRadius(18);
-        card.MouseEnter += (_, _) => close.Visibility = Visibility.Visible;
-        card.MouseLeave += (_, _) => close.Visibility = Visibility.Hidden;
+        // Kartın altındaki boşluk sarmalayıcıda: kart kapanırken boşluk da birlikte toplanır
+        var wrapper = new Grid { Children = { card } };
+        card.Margin = new Thickness(0, 0, 0, 8);
+        var sh = new Shown { Item = item, Wrapper = wrapper, Time = time };
+
+        void Fade(double to)
+        {
+            close.IsHitTestVisible = to > 0;
+            close.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(to > 0 ? 140 : 200)));
+        }
+        card.MouseEnter += (_, _) => Fade(1);
+        card.MouseLeave += (_, _) => Fade(0);
+        // Hafif basma tepkisi
+        var scale = new ScaleTransform(1, 1);
+        card.RenderTransform = scale;
+        card.RenderTransformOrigin = new Point(0.5, 0.5);
+        void Press(double to)
+        {
+            var a = new DoubleAnimation(to, TimeSpan.FromMilliseconds(110)) { EasingFunction = EaseOut };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+        }
+        card.PreviewMouseLeftButtonDown += (_, _) => Press(0.98);
+        card.MouseLeave += (_, _) => Press(1);
         close.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            NotificationFeed.Remove(item.Id);
-            _ = ReloadAsync();
+            Remove(sh, 0);                      // önce ekranda kaldır (anında tepki)
+            NotificationFeed.Remove(item.Id);   // sonra Windows'tan
         };
         // Karta tıklayınca uygulamayı aç (macOS gibi bildirim de kalkar)
         card.MouseLeftButtonUp += (_, e) =>
         {
+            Press(1);
             if (e.Handled) return;
             if (item.Aumid != null) Launcher.Start(@"shell:AppsFolder\" + item.Aumid);
             NotificationFeed.Remove(item.Id);
             Close();
         };
-        shown.Add((item, time));
-        return card;
+        return sh;
     }
 
     static string Ago(DateTimeOffset t)
