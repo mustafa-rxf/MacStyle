@@ -21,7 +21,11 @@ internal static class PopupPanel
     public static bool TestMode;
     static readonly List<Window> open = new();
 
-    public enum Anchor { MenuBarRight, ScreenCenterTop }
+    public enum Anchor { MenuBarRight, ScreenCenterTop, AboveDock }
+
+    /// <summary>AboveDock panelinin dayandığı nokta (DIP): Dock'taki simgenin ortası (X) ve Dock'un üstü (Y).</summary>
+    public static Point DockAnchor;
+    const double DockGap = 10;
 
     /// <param name="glass">
     /// Cam yüzeyler. Verilmezse tek parça yuvarlak panel oluşturulur (ör. arama: ayrı çubuk + ayrı kart verir).
@@ -109,7 +113,8 @@ internal static class PopupPanel
             }
             w.Dispatcher.BeginInvoke(() => AfterShown(st), DispatcherPriority.Render);
         };
-        w.SizeChanged += (_, e) => { if (e.WidthChanged && w.IsVisible && !st.Prewarming) Place(w, anchor); };
+        // Dock'un üstündeki panel alttan dayanır: boyu değişince de yeniden yerleşir
+        w.SizeChanged += (_, e) => { if ((e.WidthChanged || anchor == Anchor.AboveDock && e.HeightChanged) && w.IsVisible && !st.Prewarming) Place(w, anchor); };
 
         // Açıldıktan hemen sonraki odak dalgalanmalarında kapanmasın.
         w.Deactivated += (_, _) =>
@@ -290,6 +295,14 @@ internal static class PopupPanel
     {
         double s = ShellWindow.Scale(w);
         double width = double.IsNaN(w.Width) ? 340 : w.Width;
+        if (anchor == Anchor.AboveDock)
+        {
+            // Dock'un üstünde, yukarı doğru: panelin olası en büyük boyu kadar kopyala
+            double h = w.ActualHeight > 0 ? w.ActualHeight + 40 : 460;
+            double l = DockLeft(width), t = Math.Max(MenuBarWindow.BarHeight, DockAnchor.Y - DockGap - h);
+            const double mm = 40;
+            return Backdrop.Capture((int)((l - mm) * s), (int)((t - mm) * s), (int)((width + 2 * mm) * s), (int)((DockAnchor.Y - t + mm) * s));
+        }
         double left = anchor == Anchor.MenuBarRight ? SystemParameters.PrimaryScreenWidth - width - 10
                                                     : (SystemParameters.PrimaryScreenWidth - width) / 2;
         double top = anchor == Anchor.MenuBarRight ? MenuBarWindow.BarHeight + 6 : SystemParameters.PrimaryScreenHeight * 0.18;
@@ -301,8 +314,17 @@ internal static class PopupPanel
         return Backdrop.Capture((int)((left - m) * s), (int)((top - m) * s), (int)((width + 2 * m) * s), (int)((height + m) * s));
     }
 
+    static double DockLeft(double width) =>
+        Math.Clamp(DockAnchor.X - width / 2, 8, SystemParameters.PrimaryScreenWidth - width - 8);
+
     static void Place(Window w, Anchor anchor)
     {
+        if (anchor == Anchor.AboveDock)
+        {
+            w.Left = DockLeft(w.ActualWidth);
+            w.Top = Math.Max(MenuBarWindow.BarHeight + 6, DockAnchor.Y - DockGap - w.ActualHeight);
+            return;
+        }
         if (anchor == Anchor.MenuBarRight)
         {
             w.Left = SystemParameters.PrimaryScreenWidth - w.ActualWidth - 10;
@@ -340,9 +362,11 @@ internal static class PopupPanel
         var dur = TimeSpan.FromMilliseconds(360);
         var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };
         st.Root.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(170)) { EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut } });
+        bool up = st.Anchor == Anchor.AboveDock; // Dock'tan yukarı doğru açılır
         if (W > 0 && H > 0)
         {
-            var from = new Rect(0, 0, W, Math.Max(2 * Radius, H * 0.78));
+            double fh = Math.Max(2 * Radius, H * 0.78);
+            var from = up ? new Rect(0, H - fh, W, fh) : new Rect(0, 0, W, fh);
             st.Clip.Rect = from;
             st.Root.Clip = st.Clip;
             var clip = new RectAnimation(from, new Rect(0, 0, W, H), dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
@@ -350,7 +374,7 @@ internal static class PopupPanel
             clip.Completed += (_, _) => { if (!st.Hiding) { st.Clip.Rect = new Rect(0, 0, W, H); st.Root.Clip = null; } };
             st.Clip.BeginAnimation(RectangleGeometry.RectProperty, clip);
         }
-        st.ContentMove.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-8, 0, dur) { EasingFunction = ease });
+        st.ContentMove.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(up ? 10 : -8, 0, dur) { EasingFunction = ease });
     }
 
     /// <summary>Panel açıksa kapatır, değilse açar. Panel bir kez oluşturulur, sonra hep yeniden kullanılır.</summary>

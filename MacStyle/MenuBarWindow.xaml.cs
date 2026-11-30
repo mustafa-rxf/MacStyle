@@ -64,6 +64,9 @@ public partial class MenuBarWindow : Window
             if (h != IntPtr.Zero) powerNotifications.Add(h);
         }
 
+        // Ekran kilitlenince haber al (Mac tarzı kilit ekranı: LockApp'e DLL yüklenir)
+        WTSRegisterSessionNotification(hwnd, 0 /*NOTIFY_FOR_THIS_SESSION*/);
+
         // Alt+Boşluk: arama (macOS'ta Cmd+Boşluk). Kısayol tuşu olay tabanlıdır, klavyeyi izlemez.
         RegisterHotKey(hwnd, 1, MOD_ALT | MOD_NOREPEAT, 0x20);
 
@@ -84,6 +87,7 @@ public partial class MenuBarWindow : Window
     {
         clock.Stop();
         UnregisterHotKey(hwnd, 1);
+        WTSUnRegisterSessionNotification(hwnd);
         foreach (var h in powerNotifications) UnregisterPowerSettingNotification(h);
         powerNotifications.Clear();
         appBar?.Unregister();
@@ -131,6 +135,7 @@ public partial class MenuBarWindow : Window
         if (msg == 0x001A /*WM_SETTINGCHANGE*/ && (int)wParam == 0x0014 /*SPI_SETDESKWALLPAPER*/)
         {
             Widgets.RefreshWallpaper();
+            DockWindow.Instance?.OnWallpaperChanged();
             LockScreenStyle.OnWallpaperChanged();
         }
 
@@ -151,6 +156,10 @@ public partial class MenuBarWindow : Window
             }
             else if ((int)wParam == PBT_APMPOWERSTATUSCHANGE) UpdatePower();
         }
+        else if (msg == 0x02B1 /*WM_WTSSESSION_CHANGE*/ && (int)wParam == 7 /*WTS_SESSION_LOCK*/)
+            LockScreenMod.OnLocked();
+        else if (msg == 0x02B1 /*WM_WTSSESSION_CHANGE*/ && (int)wParam == 8 /*WTS_SESSION_UNLOCK*/)
+            LockScreenMod.OnUnlocked();
         else if (msg == WM_HOTKEY && (int)wParam == 1)
             OpenSearch();
         else if (msg == WM_DISPLAYCHANGE)
@@ -272,7 +281,10 @@ public partial class MenuBarWindow : Window
     CalendarWindow? calendar;
     SearchWindow? search;
     BatteryWindow? battery;
+    NotificationCenterWindow? notificationCenter;
     public static MenuBarWindow? Instance { get; private set; }
+    [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd, int flags);
+    [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
 
     // Not: Açık paneli burada önceden kapatmıyoruz. Önce yenisi açılır (odağı alır), eskisi kendiliğinden kapanır;
     // aksi halde odak arkadaki uygulamaya kayıp yeni panel açılamıyordu.
@@ -303,6 +315,8 @@ public partial class MenuBarWindow : Window
             () => PopupPanel.Prepare(ref wifi, () => new WifiWindow()),
             () => PopupPanel.Prepare(ref calendar, () => new CalendarWindow()),
             () => PopupPanel.Prepare(ref search, () => new SearchWindow()),
+            () => PopupPanel.Prepare(ref notificationCenter, () => new NotificationCenterWindow()),
+            LaunchpadWindow.Prewarm, // ızgara + simgeler arka planda hazırlanır
         };
         int i = 0;
         void Next()
@@ -322,7 +336,10 @@ public partial class MenuBarWindow : Window
         Dispatcher.BeginInvoke(Next, DispatcherPriority.ApplicationIdle);
     }
 
-    void Clock_Click(object sender, RoutedEventArgs e) => PopupPanel.Toggle(ref calendar, () => new CalendarWindow());
+    // macOS gibi: saate tıklayınca Bildirim Merkezi açılır (takvim, içindeki takvim widget'ından açılır)
+    void Clock_Click(object sender, RoutedEventArgs e) => OpenNotificationCenter();
+    public void OpenNotificationCenter() => PopupPanel.Toggle(ref notificationCenter, () => new NotificationCenterWindow());
+    public void OpenCalendar() => PopupPanel.Toggle(ref calendar, () => new CalendarWindow());
 
     void Logo_Click(object sender, RoutedEventArgs e)
     {
@@ -337,11 +354,14 @@ public partial class MenuBarWindow : Window
         menu.Items.Add(Wallpapers.BuildMenu(Item));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Uyku", Sleep));
-        menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayar yeniden başlatılsın mı?", () => Run("shutdown.exe", "/r /t 0"))));
-        menu.Items.Add(Item("Kapat…", () => Confirm("Bilgisayar kapatılsın mı?", () => Run("shutdown.exe", "/s /t 0"))));
+        menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayarınızı şimdi yeniden başlatmak istiyor musunuz?",
+            "Açık uygulamalar kapatılacak.", "Yeniden Başlat", () => Run("shutdown.exe", "/r /t 0"))));
+        menu.Items.Add(Item("Kapat…", () => Confirm("Bilgisayarınızı şimdi kapatmak istiyor musunuz?",
+            "Açık uygulamalar kapatılacak.", "Kapat", () => Run("shutdown.exe", "/s /t 0"))));
         menu.Items.Add(new Separator());
         menu.Items.Add(Item("Ekranı Kilitle", () => LockWorkStation()));
-        menu.Items.Add(Item("Oturumu Kapat…", () => Confirm("Oturum kapatılsın mı?", () => Run("shutdown.exe", "/l"))));
+        menu.Items.Add(Item("Oturumu Kapat…", () => Confirm("Tüm uygulamalardan çıkıp oturumu kapatmak istiyor musunuz?",
+            "", "Oturumu Kapat", () => Run("shutdown.exe", "/l"))));
         menu.Items.Add(new Separator());
 
         var sub = new MenuItem { Header = "MacStyle" };
@@ -361,11 +381,26 @@ public partial class MenuBarWindow : Window
             bool on = lockScreen.IsChecked;
             var error = on ? await LockScreenStyle.EnableAsync() : await LockScreenStyle.DisableAsync();
             if (error != null) Notify(error);
+            else if (on) LockScreenMod.Preload(); // bir sonraki kilitte hazır olsun
         };
         sub.Items.Add(auto);
         sub.Items.Add(taskbar);
         sub.Items.Add(glass);
         sub.Items.Add(lockScreen);
+        // Kilit ekranı teması (Mac tarzı kilit ekranı açıkken kilit ekranına yüklenen DLL kullanır)
+        var lockTheme = new MenuItem { Header = "Kilit ekranı teması" };
+        foreach (var (key, name) in new[] { ("sonoma", "Sonoma"), ("tahoe", "Tahoe (büyük, kalın)"), ("minimal", "Minimal (küçük saat)"), ("vertical", "Dikey (saat ve dakika alt alta)") })
+        {
+            var t = new MenuItem { Header = name, IsCheckable = true, IsChecked = App.Config.LockTheme == key };
+            t.Click += (_, _) => { App.Config.LockTheme = key; App.Config.Save(); LockScreenMod.WriteSettings(); };
+            lockTheme.Items.Add(t);
+        }
+        lockTheme.Items.Add(new Separator());
+        var lockAnim = new MenuItem { Header = "Dakika değişince saat animasyonu", IsCheckable = true, IsChecked = App.Config.LockAnimate };
+        lockAnim.Click += (_, _) => { App.Config.LockAnimate = lockAnim.IsChecked; App.Config.Save(); LockScreenMod.WriteSettings(); };
+        lockTheme.Items.Add(lockAnim);
+        lockTheme.IsEnabled = LockScreenStyle.Enabled;
+        sub.Items.Add(lockTheme);
         var snap = new MenuItem { Header = "Pencereleri ekrana yapıştır (bölme)", IsCheckable = true, IsChecked = SystemTweaks.SnapEnabled };
         snap.Click += (_, _) => SystemTweaks.SnapEnabled = snap.IsChecked;
         var grid = new MenuItem { Header = "Masaüstü simgelerini ızgaraya hizala", IsCheckable = true, IsChecked = SystemTweaks.DesktopGrid };
@@ -379,6 +414,21 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(snap);
         sub.Items.Add(grid);
         sub.Items.Add(alttab);
+        var deskMenu = new MenuItem { Header = "Mac tarzı masaüstü sağ tık menüsü", IsCheckable = true, IsChecked = App.Config.MacDesktopMenu };
+        deskMenu.Click += (_, _) =>
+        {
+            App.Config.MacDesktopMenu = deskMenu.IsChecked; App.Config.Save();
+            if (deskMenu.IsChecked) DesktopMenu.Start(); else DesktopMenu.Stop();
+        };
+        sub.Items.Add(deskMenu);
+        // Windows'un kendi kilit ekranı ve sağ tık menüleri: Windhawk modlarıyla (Windows 11)
+        var windhawk = new MenuItem { Header = "Mac Kilit Ekranı ve Menüler (Windhawk)" };
+        windhawk.Items.Add(Item("Mac kilit ekranı modu (Windows 10 ve 11): kodu kopyala…", CopyLockScreenMod));
+        windhawk.Items.Add(Item("Kilit ekranı (Windows 11): Lock Screen Clock Styler → \"Minimalist Sonoma\"", () => OpenWindhawk("lock-screen-clock-styler")));
+        windhawk.Items.Add(Item("Sağ tık menüleri: Explorer Translucent Menus", () => OpenWindhawk("explorer-translucent-menus")));
+        windhawk.Items.Add(new Separator());
+        windhawk.Items.Add(Item("Windhawk'ı indir…", () => Open("https://windhawk.net")));
+        sub.Items.Add(windhawk);
         var widgets = new MenuItem { Header = "Masaüstüne Widget Ekle" };
         foreach (var (type, name) in Widgets.Types)
             widgets.Items.Add(Item(name, () => Widgets.Add(type)));
@@ -415,8 +465,13 @@ public partial class MenuBarWindow : Window
     }
 
     /// <summary>Bilgi mesajı. Menü çubuğu odak almadığı için kutu diğer pencerelerin arkasında kalmasın: en üstte açılır.</summary>
-    static void Notify(string text) =>
-        MessageBox.Show(text, "MacStyle", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.DefaultDesktopOnly);
+    /// <summary>Bilgi kutusu (Mac tarzı). İlk paragraf başlık, gerisi açıklama olur.</summary>
+    static void Notify(string text)
+    {
+        int i = text.IndexOf("\n\n", StringComparison.Ordinal);
+        if (i > 0) MacAlert.Info(text[..i], text[(i + 2)..]);
+        else MacAlert.Info(text);
+    }
 
     static MenuItem Item(string header, Action action)
     {
@@ -426,12 +481,43 @@ public partial class MenuBarWindow : Window
     }
 
     static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+
+    /// <summary>
+    /// Windhawk modunun sayfası. Windows'un kilit ekranı ve Gezgin menüleri güvenli/sistem süreçlerinde çizilir;
+    /// onları MacStyle değil, Windhawk'ın açık kaynak modları değiştirir (sadece Windows 11 22H2+).
+    /// </summary>
+    /// <summary>MacStyle'ın kendi kilit ekranı modunu (windhawk/macstyle-lockscreen.wh.cpp) panoya koyar.</summary>
+    static void CopyLockScreenMod()
+    {
+        using var s = typeof(MenuBarWindow).Assembly.GetManifestResourceStream("macstyle-lockscreen.wh.cpp");
+        if (s == null) { Notify("Mod dosyası bulunamadı."); return; }
+        Clipboard.SetText(new StreamReader(s).ReadToEnd());
+        bool installed = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windhawk", "windhawk.exe"));
+        Notify("Mac kilit ekranı modunun kodu panoya kopyalandı.\n\n" +
+               (installed ? "" : "1. Önce Windhawk'ı kurun: windhawk.net (açılıyor)\n") +
+               "• Windhawk'ta sağ üstteki \"Create a New Mod\" (Yeni Mod Oluştur) düğmesine basın.\n" +
+               "• Açılan düzenleyicideki her şeyi silip Ctrl+V ile yapıştırın.\n" +
+               "• Soldaki \"Compile Mod\" (Derle) düğmesine basın, sonra \"Exit Editing Mode\" deyin.\n" +
+               "• Ekranı kilitleyip (Win+L) deneyin. Ayarlar sekmesinden saat boyutu ve konumu değişir.");
+        if (!installed) Open("https://windhawk.net");
+    }
+
+    static void OpenWindhawk(string mod)
+    {
+        if (Environment.OSVersion.Version.Build < 22621)
+        {
+            Notify("Bu mod sadece Windows 11 22H2 ve sonrasında çalışıyor. Bu bilgisayar Windows 10.\n\nKilit ekranı için bu menüdeki \"Mac kilit ekranı modu (Windows 10 ve 11)\" seçeneğini kullanın.");
+            return;
+        }
+        bool installed = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windhawk", "windhawk.exe"));
+        if (!installed) Notify("Önce Windhawk'ı kurun (windhawk.net, ücretsiz). Sonra bu menüden modu açıp Windhawk'ta \"Yükle\" deyin.");
+        Open(installed ? $"https://windhawk.net/mods/{mod}" : "https://windhawk.net");
+    }
     static void Run(string exe, string args) => Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
 
-    static void Confirm(string question, Action action)
+    static void Confirm(string title, string message, string primary, Action action)
     {
-        if (MessageBox.Show(question, "MacStyle", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-            action();
+        if (MacAlert.Ask(title, message, primary)) action();
     }
 
     /// <summary>

@@ -25,8 +25,8 @@ DisableProgramGroupPage=yes
 DisableDirPage=auto
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Windows 11 only
-MinVersion=10.0.22000
+; Windows 10 (1809+) and Windows 11
+MinVersion=10.0.17763
 OutputDir=..\dist
 OutputBaseFilename=MacStyle-Setup-{#AppVersion}
 SetupIconFile=..\assets\icon.ico

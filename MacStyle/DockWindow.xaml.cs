@@ -45,13 +45,42 @@ public partial class DockWindow : Window
     bool fullscreen;
     int xPx, yShownPx, yHiddenPx;
 
+    public static DockWindow? Instance { get; private set; }
+    readonly DockItem downloads;
+    DownloadsWindow? downloadsPanel;
+
+    /// <summary>Dock'un üstünde açılan panel (İndirilenler) açıkken Dock gizlenmesin.</summary>
+    public void Hold(bool on)
+    {
+        if (on) { openMenus++; hideDelay.Stop(); }
+        else { openMenus = Math.Max(0, openMenus - 1); ScheduleHide(); }
+    }
+
+    void OpenDownloads(object sender)
+    {
+        // Bu tıklama, açık paneli "dışarı tıklama" olarak az önce kapattıysa yeniden açma
+        if ((DateTime.UtcNow - DownloadsWindow.ClosedAt).TotalMilliseconds < 350) return;
+        if (sender is FrameworkElement b)
+        {
+            double s = ShellWindow.Scale(this);
+            var center = b.PointToScreen(new Point(b.ActualWidth / 2, 0));
+            var top = Root.PointToScreen(new Point(0, 0));
+            PopupPanel.DockAnchor = new Point(center.X / s, top.Y / s);
+        }
+        PopupPanel.Toggle(ref downloadsPanel, () => new DownloadsWindow());
+    }
+
     public DockWindow()
     {
         InitializeComponent();
+        Instance = this;
         Apps.ItemsSource = items;
         Extras.ItemsSource = extras;
         trash = new DockItem { Name = "Çöp Kutusu", IsTrash = true, Launch = "shell:RecycleBinFolder" };
         TrashHost.Content = trash;
+        LaunchpadHost.Content = new DockItem { Name = "Launchpad", IsLaunchpad = true, Icon = LaunchpadWindow.DockIcon() };
+        downloads = new DockItem { Name = "İndirilenler", IsDownloads = true, Launch = DownloadsWindow.Folder };
+        DownloadsHost.Content = downloads;
 
         refreshSoon.Tick += (_, _) => { refreshSoon.Stop(); RefreshRunning(); };
         refreshLate.Tick += (_, _) => { refreshLate.Stop(); RefreshRunning(); };
@@ -425,6 +454,31 @@ public partial class DockWindow : Window
         ApplyBackdrop();
     }
 
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
+    DispatcherTimer? wallpaperTimer;
+
+    /// <summary>
+    /// Duvar kağıdı değişti: Dock'un camı eski duvar kağıdının görüntüsüyle kalmasın. Windows'un geçiş
+    /// animasyonu bitince Dock bir anlığına görünmez yapılır (DWM "cloak": kaybolma animasyonu yok,
+    /// ekranda titreme olmaz), arkası yeniden kopyalanır ve Dock geri gelir. Gizliyse bir sonraki açılışta yapılır.
+    /// </summary>
+    public void OnWallpaperChanged()
+    {
+        wallpaperTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(1300), DispatcherPriority.Background, (_, _) =>
+        {
+            wallpaperTimer!.Stop();
+            if (!App.UseTranslucency || hwnd == IntPtr.Zero) return;
+            if (!IsVisible || reveal < 0.999) { backdrop = null; return; } // gizli/yarı açık: açılırken kopyalanır
+            int on = 1, off = 0;
+            DwmSetWindowAttribute(hwnd, 13 /*DWMWA_CLOAK*/, ref on, 4);
+            DwmFlush(); DwmFlush();
+            try { CaptureBackdrop(); }
+            finally { DwmSetWindowAttribute(hwnd, 13, ref off, 4); }
+        }, Dispatcher);
+        wallpaperTimer.Stop();
+        wallpaperTimer.Start();
+    }
+
     void ApplyBackdrop()
     {
         bool on = App.UseTranslucency;
@@ -479,7 +533,7 @@ public partial class DockWindow : Window
     int WidthPx(double scale)
     {
         double item = (double)Application.Current.Resources["ItemWidth"];
-        double dip = (items.Count + extras.Count + 1) * item   // uygulamalar + çöp kutusu
+        double dip = (items.Count + extras.Count + 3) * item   // Launchpad + uygulamalar + İndirilenler + çöp kutusu
                    + 11 * (extras.Count > 0 ? 2 : 1)            // ayırıcı çizgiler (1 + 2×5)
                    + 12                                          // köşeler büyük yuvarlak: iki yanda ek pay
                    + 10                          // iç kenar boşluğu (StackPanel Margin 5,0)
@@ -530,6 +584,7 @@ public partial class DockWindow : Window
             });
         }
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
+        downloads.Icon = DownloadsWindow.DockIcon();
     }
 
     IEnumerable<DockItem> AllItems => items.Concat(extras);
@@ -593,6 +648,7 @@ public partial class DockWindow : Window
         foreach (var it in AllItems)
             it.Icon = IconLoader.FromImageFile(it.IconFile, px) ?? IconLoader.ForApp(it.Id ?? it.Launch ?? it.Name, it.ExePath, it.Launch, it.Windows.FirstOrDefault(), px) ?? it.Icon;
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
+        downloads.Icon = DownloadsWindow.DockIcon();
     }
 
     // En çok kullanılanlar listesi: Windows'un kaydından okunur, en fazla 10 dakikada bir tazelenir.
@@ -696,6 +752,8 @@ public partial class DockWindow : Window
         if (item == null) return;
         try
         {
+            if (item.IsLaunchpad) { LaunchpadWindow.Toggle(); return; }
+            if (item.IsDownloads) { OpenDownloads(sender); return; }
             if (item.IsTrash) { Launch(item); return; }
 
             var wins = item.Windows.Where(IsWindow).ToList();
@@ -703,9 +761,10 @@ public partial class DockWindow : Window
 
             if (wins.Count > 1) { ShowWindowPicker(sender, item, wins); return; } // birden çok pencere: seçtir
 
-            var fg = App.Foreground.Current;
-            if (wins[0] != fg) ActivateWindow(wins[0]);                 // öne getir
-            else if (!IsIconic(fg)) ShowWindow(fg, SW_MINIMIZE);        // zaten öndeyse küçült
+            // Küçültülmüş pencere Windows'ta hâlâ "öndeki" sayılabilir (başka pencere öne gelmediyse): önce onu aç
+            var w = wins[0];
+            if (IsIconic(w) || w != GetForegroundWindow()) ActivateWindow(w); // öne getir
+            else ShowWindow(w, SW_MINIMIZE);                                  // zaten öndeyse küçült
         }
         catch (Exception ex) { App.Log(ex); }
     }
@@ -738,7 +797,7 @@ public partial class DockWindow : Window
     void Item_MouseDown(object sender, MouseButtonEventArgs e)
     {
         // Orta tık: yeni pencere / yeni örnek
-        if (e.ChangedButton == MouseButton.Middle && ItemOf(sender) is { IsTrash: false } item)
+        if (e.ChangedButton == MouseButton.Middle && ItemOf(sender) is { IsTrash: false, IsLaunchpad: false } item)
         {
             Bounce(sender);
             Launch(item);
@@ -816,10 +875,12 @@ public partial class DockWindow : Window
     List<Button> AllButtons()
     {
         var list = new List<Button>();
+        if (FindChild<Button>(LaunchpadHost) is { } lp) list.Add(lp);
         for (int i = 0; i < items.Count; i++)
             if (FindChild<Button>(Apps.ItemContainerGenerator.ContainerFromIndex(i)) is { } b) list.Add(b);
         for (int i = 0; i < extras.Count; i++)
             if (FindChild<Button>(Extras.ItemContainerGenerator.ContainerFromIndex(i)) is { } b) list.Add(b);
+        if (FindChild<Button>(DownloadsHost) is { } dl) list.Add(dl);
         if (FindChild<Button>(TrashHost) is { } t) list.Add(t);
         return list;
     }
@@ -921,7 +982,11 @@ public partial class DockWindow : Window
         e.Handled = true;
         var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = PlacementMode.Top, VerticalOffset = -4 };
 
-        if (item.IsTrash)
+        if (item.IsLaunchpad)
+            menu.Items.Add(Item("Aç", LaunchpadWindow.Toggle));
+        else if (item.IsDownloads)
+            menu.Items.Add(Item("İndirilenler klasörünü aç", () => Launch(item)));
+        else if (item.IsTrash)
         {
             menu.Items.Add(Item("Aç", () => Launch(item)));
             menu.Items.Add(Item("Çöp Kutusunu Boşalt…", () => SHEmptyRecycleBin(hwnd, null, 0)));

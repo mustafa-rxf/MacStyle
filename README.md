@@ -5,7 +5,7 @@
 <h1 align="center">MacStyle</h1>
 
 <p align="center">
-  A native macOS-style desktop for Windows 11: menu bar, Dock, Control Center and Liquid Glass panels,
+  A native macOS-style desktop for Windows 10 and 11: menu bar, Dock, Control Center and Liquid Glass panels,
   built to use almost no battery.
 </p>
 
@@ -25,7 +25,7 @@
   - **Control Center:** Wi-Fi, Bluetooth, battery, Energy Saver, power mode, brightness and volume.
   - **Wi-Fi menu:** an on/off switch, the network list, password entry, and connect/success/wrong-password animations.
   - **Battery panel:** charge, time remaining, power mode and Energy Saver.
-  - **Calendar and clock.**
+  - **Notification Center:** click the clock. Your Windows notifications as cards (click to open the app, hover to dismiss, *Temizle* to clear all), with calendar, weather and system widgets below. The list is only read while the panel is open.
   - **Search:** a Spotlight-style launcher for apps (including Steam games), settings, quick math, files and the web.
 - **Dock.**
   - Pinned apps, running-app indicators and frequently used apps. Everything pinned to the Windows taskbar (including Store apps and Edge sites) is pinned to the Dock as well.
@@ -34,8 +34,12 @@
   - Works on stacked dual screens such as the ASUS Zenbook Duo: the Dock never leaks onto the second screen.
 - **Liquid Glass.** Panels refract and blur what is behind them, with light-catching edges. The glass is computed once when a panel opens, so it costs nothing at rest.
 - **Mac-style Alt+Tab** app switcher.
-- **Desktop widgets:** clock, calendar, battery and notes, freely placed.
+- **Downloads stack** next to the Trash: your latest downloads in a glass panel above the Dock (click to open, right-click to show in folder).
+- **Launchpad:** the first icon in the Dock. All your apps in a full-screen grid over the blurred wallpaper, with pages (scroll, arrow keys or the dots) and type-to-filter search.
+- **Desktop widgets:** clock, calendar, battery, notes, weather (any city, via Open-Meteo, no API key) and system (CPU, memory, disk), freely placed.
 - **Six original wallpapers** (rolling hills at dusk and night, liquid glass ribbons, ocean flow and more), one click away in the logo menu under *Duvar Kağıdı*.
+- **Mac lock screen without Windhawk** (turn on *Mac tarzı kilit ekranı*): when the screen locks, MacStyle loads a small DLL (`native/LockScreen`) into the Windows lock screen app that centers a big clock under the date and hides widgets and dimming. XAML interfaces are generated from Windows.winmd (`native/gen`).
+- **Mac lock screen mod for Windhawk** (`windhawk/macstyle-lockscreen.wh.cpp`, Windows 10 and 11): the date above a big centered clock, widgets and dimming removed. Copy it from the logo menu → MacStyle → *Mac Kilit Ekranı ve Menüler*, then paste it into a new mod in [Windhawk](https://windhawk.net).
 - **Mac-style lock screen** (optional): the lock screen shows your desktop wallpaper and follows it when it changes, with Spotlight images and tips turned off. Your previous lock screen settings are restored when you turn it off.
 - **Hides the Windows taskbar** while running. The taskbar is restored on exit, on crash recovery and on uninstall.
 - **Optional system tweaks:** Snap layouts on/off and free desktop icon placement.
@@ -68,7 +72,7 @@ MacStyle is designed to sit at **0% CPU when idle**:
 2. Run it. It installs per-user, so no admin rights are needed. The .NET runtime is bundled.
 3. Optionally, choose to start MacStyle when you sign in.
 
-**Requirements:** Windows 11 (x64).
+**Requirements:** Windows 10 (version 1809 or later) or Windows 11, x64. On Windows 10 the panels use Segoe UI and Segoe MDL2 icons, since the Windows 11 fonts are missing.
 
 **Settings:** click the logo at the far left of the menu bar, then **MacStyle**. From there you can toggle:
 - Start at login
