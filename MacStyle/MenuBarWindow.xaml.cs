@@ -386,6 +386,13 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(snap);
         sub.Items.Add(grid);
         sub.Items.Add(alttab);
+        var deskMenu = new MenuItem { Header = "Mac tarzı masaüstü sağ tık menüsü", IsCheckable = true, IsChecked = App.Config.MacDesktopMenu };
+        deskMenu.Click += (_, _) =>
+        {
+            App.Config.MacDesktopMenu = deskMenu.IsChecked; App.Config.Save();
+            if (deskMenu.IsChecked) DesktopMenu.Start(); else DesktopMenu.Stop();
+        };
+        sub.Items.Add(deskMenu);
         // Windows'un kendi kilit ekranı ve sağ tık menüleri: Windhawk modlarıyla (Windows 11)
         var windhawk = new MenuItem { Header = "Mac Kilit Ekranı ve Menüler (Windhawk)" };
         windhawk.Items.Add(Item("Mac kilit ekranı modu (Windows 10 ve 11): kodu kopyala…", CopyLockScreenMod));

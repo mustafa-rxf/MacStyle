@@ -48,6 +48,8 @@ public sealed class Config
     public List<string> TaskbarPinsSeen { get; set; } = new();
     /// <summary>Masaüstü widget'ları (tür + konum).</summary>
     public List<WidgetConfig> Widgets { get; set; } = new();
+    /// <summary>Masaüstünün boş yerine sağ tıklayınca Windows menüsü yerine Mac tarzı (Liquid Glass) menü.</summary>
+    public bool MacDesktopMenu { get; set; } = true;
     /// <summary>Hava durumu widget'ının şehri (Open-Meteo ile bulunur).</summary>
     public string? WeatherPlace { get; set; }
     public double? WeatherLat { get; set; }
