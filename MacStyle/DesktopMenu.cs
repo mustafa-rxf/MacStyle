@@ -386,6 +386,8 @@ internal static class DesktopMenu
     }
 
     static HwndSource? anchor;
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
 
     /// <summary>
     /// Sağ tık Explorer'a hiç ulaşmadığı için Windows ön plan iznini kimseye vermez; MacStyle arka plandayken açılan
@@ -406,7 +408,19 @@ internal static class DesktopMenu
                 });
             }
             Native.ShowWindow(anchor.Handle, 8 /*SW_SHOWNA*/);
-            if (Native.GetForegroundWindow() != anchor.Handle) Native.ForceForeground(anchor.Handle);
+            var fg = Native.GetForegroundWindow();
+            if (fg == anchor.Handle) return;
+            // Alt tuşu hilesi kullanılmaz: sahte Alt basışı WPF menüsünü hemen kapatıyordu.
+            // Öndeki pencerenin giriş kuyruğuna bağlanınca SetForegroundWindow izinli olur.
+            uint me = GetCurrentThreadId();
+            uint other = fg != IntPtr.Zero ? Native.GetWindowThreadProcessId(fg, out _) : 0;
+            bool attached = other != 0 && other != me && AttachThreadInput(me, other, true);
+            try
+            {
+                BringWindowToTop(anchor.Handle);
+                Native.SetForegroundWindow(anchor.Handle);
+            }
+            finally { if (attached) AttachThreadInput(me, other, false); }
         }
         catch (Exception ex) { App.Log(ex); }
     }
