@@ -337,7 +337,7 @@ internal sealed class LaunchpadWindow : Window
     {
         var image = new Image { Width = iconSize, Height = iconSize, HorizontalAlignment = HorizontalAlignment.Center };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        if (icons.TryGetValue(Key(entry), out var cached)) image.Source = cached;
+        if (icons.TryGetValue(IconKey(entry), out var cached)) image.Source = cached;
         var label = new TextBlock
         {
             Text = entry.Name, FontSize = 12.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -371,7 +371,7 @@ internal sealed class LaunchpadWindow : Window
         Dismiss();
     }
 
-    static string Key(SearchEntry e) => e.Id ?? e.Launch;
+    static string IconKey(SearchEntry e) => e.Id ?? e.Launch;
 
     /// <summary>
     /// Eksik simgeler arka planda (ayrı iş parçacığında) yüklenir: önce görünen sayfa, sonra diğerleri.
@@ -387,7 +387,7 @@ internal sealed class LaunchpadWindow : Window
             int p = (page + k) % pages.Count; // görünen sayfadan başla
             foreach (var (entry, image) in pages[p])
             {
-                string key = Key(entry);
+                string key = IconKey(entry);
                 if (image.Source != null) continue;
                 if (icons.TryGetValue(key, out var ready)) { image.Source = ready; continue; }
                 if (!waiting.TryGetValue(key, out var list)) waiting[key] = list = new();
@@ -403,7 +403,7 @@ internal sealed class LaunchpadWindow : Window
             previous?.Join(); // önceki yükleme bitsin (aynı simgeyi iki kez çıkarmasın)
             foreach (var entry in order)
             {
-                string key = Key(entry);
+                string key = IconKey(entry);
                 if (!icons.TryGetValue(key, out var src))
                 {
                     try { src = IconLoader.ForApp(key, null, entry.Launch, IntPtr.Zero, px); }
