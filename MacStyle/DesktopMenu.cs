@@ -162,22 +162,59 @@ internal static class DesktopMenu
     static readonly Guid IID_IContextMenu = new("000214E4-0000-0000-C000-000000000046");
 
     // ---------------------------------------------------------------- Açma / kapama
-    static IntPtr hook;
-    static WinEventProc? proc;
+    // Sağ tık Explorer'a ulaşmadan yakalanır (Windows menüsü hiç açılmaz, titreme olmaz). Fare kancası kendi
+    // iş parçacığında çalışır; sağ tuş dışındaki her olayda hemen geri döner.
+    const int WH_MOUSE_LL = 14;
+    const int WM_RBUTTONDOWN = 0x0204, WM_RBUTTONUP = 0x0205;
+    const uint LLMHF_INJECTED = 1, WM_QUIT = 0x0012;
+    const uint LVM_HITTEST = 0x1012, SMTO_ABORTIFHUNG = 2;
+    delegate IntPtr LowLevelProc(int code, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, LowLevelProc proc, IntPtr mod, uint thread);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Native.POINT p);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref Native.POINT p);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr VirtualAllocEx(IntPtr p, IntPtr addr, UIntPtr size, uint type, uint protect);
+    [DllImport("kernel32.dll")] static extern bool VirtualFreeEx(IntPtr p, IntPtr addr, UIntPtr size, uint type);
+    [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr p, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr written);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr read);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public Native.POINT pt; }
+    [StructLayout(LayoutKind.Sequential)] struct MSLL { public Native.POINT pt; public uint mouseData, flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint data, flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public MOUSEINPUT mi; } // x64: 40 bayt (fare birleşimin en büyüğü)
+
+    static Thread? thread;
+    static uint threadId;
+    static LowLevelProc? proc;
+    static IntPtr swallowView; // sağ tuşa basılırken masaüstüydü: bırakınca bizim menü açılır
 
     public static void Start()
     {
-        if (!App.Config.MacDesktopMenu || hook != IntPtr.Zero) return;
-        proc ??= OnMenuPopup;
-        // Sadece menü açılış olayı: fareyi izlemez, boştayken hiç uyanmaz
-        hook = SetWinEventHook(EVENT_SYSTEM_MENUPOPUPSTART, EVENT_SYSTEM_MENUPOPUPSTART, IntPtr.Zero, proc, 0, 0,
-                               WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        if (!App.Config.MacDesktopMenu || thread != null) return;
+        proc ??= Hook;
+        thread = new Thread(() =>
+        {
+            threadId = GetCurrentThreadId();
+            var h = SetWindowsHookEx(WH_MOUSE_LL, proc, Native.GetModuleHandle(null), 0);
+            while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+            if (h != IntPtr.Zero) UnhookWindowsHookEx(h);
+        }) { IsBackground = true, Name = "Masaüstü sağ tık" };
+        thread.Start();
     }
 
     public static void Stop()
     {
-        if (hook != IntPtr.Zero) UnhookWinEvent(hook);
-        hook = IntPtr.Zero;
+        if (thread == null) return;
+        PostThreadMessage(threadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+        thread.Join(1000);
+        thread = null;
     }
 
     static string ClassOf(IntPtr h)
@@ -200,35 +237,79 @@ internal static class DesktopMenu
         return IntPtr.Zero;
     }
 
-    static void OnMenuPopup(IntPtr hk, uint ev, IntPtr menuWnd, int idObject, int idChild, uint thread, uint time)
+    static IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
     {
+        if (code == 0 && ((int)wParam == WM_RBUTTONDOWN || (int)wParam == WM_RBUTTONUP))
+        {
+            try
+            {
+                var ms = Marshal.PtrToStructure<MSLL>(lParam);
+                if ((ms.flags & LLMHF_INJECTED) == 0) // geri gönderdiğimiz tıklama Windows'a gitsin
+                {
+                    if ((int)wParam == WM_RBUTTONDOWN)
+                    {
+                        swallowView = IntPtr.Zero;
+                        var hwnd = WindowFromPoint(ms.pt);
+                        var view = DesktopView(hwnd);
+                        if (view != IntPtr.Zero && ClassOf(hwnd) == "SysListView32" && !OverIcon(hwnd, ms.pt) && !ShiftDown())
+                        {
+                            swallowView = view;
+                            return (IntPtr)1; // Explorer'a gitmesin
+                        }
+                    }
+                    else if (swallowView != IntPtr.Zero)
+                    {
+                        var view = swallowView;
+                        var pt = ms.pt;
+                        swallowView = IntPtr.Zero;
+                        Application.Current?.Dispatcher.BeginInvoke(() => ShowAt(view, pt));
+                        return (IntPtr)1;
+                    }
+                }
+            }
+            catch { swallowView = IntPtr.Zero; }
+        }
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
+    }
+
+    [DllImport("user32.dll")] static extern short GetKeyState(int vk);
+    // Shift + sağ tık (genişletilmiş menü) Windows'ta kalsın
+    static bool ShiftDown() => GetKeyState(0x10) < 0;
+
+    /// <summary>Tıklanan noktada simge var mı? (Explorer'ın listesine sorulur; yanıt gelmezse "var" sayılır)</summary>
+    static bool OverIcon(IntPtr list, Native.POINT screen)
+    {
+        GetWindowThreadProcessId(list, out uint pid);
+        IntPtr proc = OpenProcess(0x0008 | 0x0010 | 0x0020 /*VM_OPERATION|VM_READ|VM_WRITE*/, false, pid);
+        if (proc == IntPtr.Zero) return true;
+        IntPtr mem = IntPtr.Zero;
         try
         {
-            // Menü masaüstü sürecinde (Explorer) mi?
-            GetWindowThreadProcessId(menuWnd, out uint pid);
-            GetWindowThreadProcessId(GetShellWindow(), out uint shellPid);
-            if (pid == 0 || pid != shellPid) return;
-            uint tid = GetWindowThreadProcessId(menuWnd, out _);
-            var gti = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
-            if (!GetGUIThreadInfo(tid, ref gti)) return;
-            var view = DesktopView(gti.hwndMenuOwner);
-            if (view == IntPtr.Zero) return;
-            // Simge seçiliyse (simgeye sağ tıklandı) Windows'un menüsü kalsın
-            var list = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
-            if (list != IntPtr.Zero && SendMessage(list, LVM_GETSELECTEDCOUNT, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero) return;
-
-            // Önce bizim menüyü kur; kurulamazsa Windows'un menüsüne hiç dokunma (en kötü ihtimalle eskisi gelir)
-            Native.GetCursorPos(out var pt);
-            var menu = Build(view, pt);
-            if (menu == null) return;
-            // Windows menüsünü gizle ve kapat, yerine bizimkini aç
-            SetWindowPos(menuWnd, IntPtr.Zero, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            PostMessage(gti.hwndMenuOwner, WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
-            var t = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(40) };
-            t.Tick += (_, _) => { t.Stop(); Open(menu); };
-            t.Start();
+            var pt = screen;
+            ScreenToClient(list, ref pt);
+            var buf = new byte[24]; // LVHITTESTINFO: POINT pt, UINT flags, int iItem, iSubItem, iGroup
+            BitConverter.GetBytes(pt.X).CopyTo(buf, 0);
+            BitConverter.GetBytes(pt.Y).CopyTo(buf, 4);
+            mem = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)24, 0x3000 /*COMMIT|RESERVE*/, 0x04 /*READWRITE*/);
+            if (mem == IntPtr.Zero || !WriteProcessMemory(proc, mem, buf, (UIntPtr)24, out _)) return true;
+            if (SendMessageTimeout(list, LVM_HITTEST, IntPtr.Zero, mem, SMTO_ABORTIFHUNG, 60, out var index) == IntPtr.Zero) return true;
+            return (int)index >= 0;
         }
-        catch (Exception ex) { App.Log(ex); }
+        finally
+        {
+            if (mem != IntPtr.Zero) VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000 /*RELEASE*/);
+            CloseHandle(proc);
+        }
+    }
+
+    static void ShowAt(IntPtr view, Native.POINT pt)
+    {
+        var menu = Build(view, pt);
+        if (menu != null) { Open(menu); return; }
+        // Bizim menü kurulamadı: sağ tıklamayı Windows'a geri ver (kendi menüsü açılsın)
+        var down = new INPUT { type = 0, mi = new MOUSEINPUT { flags = 0x0008 /*RIGHTDOWN*/ } };
+        var up = new INPUT { type = 0, mi = new MOUSEINPUT { flags = 0x0010 /*RIGHTUP*/ } };
+        SendInput(2, new[] { down, up }, Marshal.SizeOf<INPUT>());
     }
 
     // ---------------------------------------------------------------- Windows menüsünü bizimkine çevirme
