@@ -258,7 +258,7 @@ internal static class DesktopMenu
                 var ms = Marshal.PtrToStructure<MSLL>(lParam);
                 GetWindowThreadProcessId(WindowFromPoint(ms.pt), out uint pid);
                 if (pid != ownPid)
-                    Application.Current?.Dispatcher.BeginInvoke(() => { if (openMenu != null) openMenu.IsOpen = false; });
+                    Application.Current?.Dispatcher.BeginInvoke(() => { if (openMenu != null) Dismiss(openMenu); });
             }
             catch { }
         }
@@ -346,7 +346,7 @@ internal static class DesktopMenu
             // Önceki menü hâlâ açıksa önce kapansın; kapanırken fareyi bırakması yenisini de kapatmasın
             if (openMenu is { IsOpen: true } old)
             {
-                old.IsOpen = false;
+                Dismiss(old);
                 Application.Current.Dispatcher.BeginInvoke(() => Open(menu), DispatcherPriority.Background);
             }
             else Open(menu);
@@ -416,8 +416,35 @@ internal static class DesktopMenu
         finally { if (attached) AttachThreadInput(me, other, false); }
     }
 
+    static ContextMenu? dismissing;
+    static int stackLogs;
+
+    /// <summary>Menüyü biz kapatıyoruz (dışarı tık, Esc, öğe seçimi, yeni menü).</summary>
+    static void Dismiss(ContextMenu menu)
+    {
+        dismissing = menu;
+        menu.IsOpen = false;
+    }
+
     static void Open(ContextMenu menu)
     {
+        // Menüyü bizden başkası (WPF/Windows) hemen kapatırsa: kimin kapattığını kaydet ve yeniden aç
+        int reopened = 0;
+        long openedAt = Environment.TickCount64;
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(ContextMenu.IsOpenProperty, typeof(ContextMenu))
+            .AddValueChanged(menu, (_, _) =>
+            {
+                if (menu.IsOpen || dismissing == menu) return;
+                if (Environment.TickCount64 - openedAt > 1500 || reopened >= 3) return;
+                if (stackLogs++ < 3) App.Log("Masaüstü menüsünü kapatan:\n" + Environment.StackTrace);
+                reopened++;
+                menu.Dispatcher.BeginInvoke(() =>
+                {
+                    if (dismissing == menu || (openMenu != null && openMenu != menu)) return;
+                    openMenu = menu;
+                    menu.IsOpen = true;
+                }, DispatcherPriority.Input);
+            });
         openMenu = menu;
         var opened = Environment.TickCount64;
         menu.Closed += (_, _) =>
@@ -430,9 +457,9 @@ internal static class DesktopMenu
         menu.StaysOpen = true;
         menu.AddHandler(MenuItem.ClickEvent, new RoutedEventHandler((_, e) =>
         {
-            if (e.OriginalSource is MenuItem { HasItems: false }) menu.IsOpen = false;
+            if (e.OriginalSource is MenuItem { HasItems: false }) Dismiss(menu);
         }));
-        menu.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) menu.IsOpen = false; };
+        menu.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) Dismiss(menu); };
         menu.Opened += (_, _) => menuOpen = true;
         menu.Closed += (_, _) => menuOpen = openMenu is { IsOpen: true };
         try { menu.IsOpen = true; }
