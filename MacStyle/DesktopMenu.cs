@@ -22,7 +22,7 @@ internal static class DesktopMenu
     const uint SWP_HIDEWINDOW = 0x80, SWP_NOMOVE = 2, SWP_NOSIZE = 1, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10;
     const uint MIIM_STATE = 1, MIIM_ID = 2, MIIM_SUBMENU = 4, MIIM_STRING = 0x40, MIIM_FTYPE = 0x100;
     const uint MFT_SEPARATOR = 0x800, MFS_DISABLED = 3, MFS_CHECKED = 8;
-    const uint CMF_NORMAL = 0, CMF_EXTENDEDVERBS = 0x100;
+    const uint CMF_NORMAL = 0, CMF_CANRENAME = 0x10, CMF_EXTENDEDVERBS = 0x100;
     const uint CMIC_MASK_UNICODE = 0x4000, CMIC_MASK_PTINVOKE = 0x20000000;
     const int SWC_DESKTOP = 8, SWFO_NEEDDISPATCH = 1, SVGIO_BACKGROUND = 0;
 
@@ -153,6 +153,8 @@ internal static class DesktopMenu
         [PreserveSig] int BindToStorage(IntPtr pidl, IntPtr bc, ref Guid riid, out IntPtr ppv);
         [PreserveSig] int CompareIDs(IntPtr lparam, IntPtr pidl1, IntPtr pidl2);
         [PreserveSig] int CreateViewObject(IntPtr hwndOwner, ref Guid riid, out IntPtr ppv);
+        [PreserveSig] int GetAttributesOf(uint cidl, IntPtr apidl, ref uint inOut);
+        [PreserveSig] int GetUIObjectOf(IntPtr hwndOwner, uint cidl, [MarshalAs(UnmanagedType.LPArray)] IntPtr[] apidl, ref Guid riid, IntPtr reserved, out IntPtr ppv);
     }
     [DllImport("shell32.dll")] static extern int SHGetDesktopFolder(out IShellFolder folder);
 
@@ -232,15 +234,23 @@ internal static class DesktopMenu
         return sb.ToString();
     }
 
-    /// <summary>Masaüstünün simge görünümü mü (Progman / WorkerW içindeki SHELLDLL_DefView ya da onun listesi)?</summary>
-    static IntPtr DesktopView(IntPtr h)
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+
+    /// <summary>
+    /// Tıklanan pencere bir klasör görünümü mü (SHELLDLL_DefView)? Masaüstü (Progman / WorkerW) ya da Dosya Gezgini
+    /// (CabinetWClass). Gezginde öğelerin olduğu alan DirectUIHWND, masaüstünde SysListView32.
+    /// </summary>
+    static IntPtr ShellViewOf(IntPtr h, out bool desktop)
     {
-        for (int i = 0; i < 3 && h != IntPtr.Zero; i++, h = GetParent(h))
+        desktop = false;
+        string cls = ClassOf(h);
+        if (cls is not ("SysListView32" or "DirectUIHWND")) return IntPtr.Zero;
+        for (int i = 0; i < 4 && h != IntPtr.Zero; i++, h = GetParent(h))
         {
             if (ClassOf(h) != "SHELLDLL_DefView") continue;
-            var top = GetParent(h);
-            string c = ClassOf(top);
-            return c is "Progman" or "WorkerW" ? h : IntPtr.Zero;
+            string top = ClassOf(GetAncestor(h, 2 /*GA_ROOT*/));
+            desktop = top is "Progman" or "WorkerW";
+            return desktop || top == "CabinetWClass" ? h : IntPtr.Zero;
         }
         return IntPtr.Zero;
     }
@@ -273,13 +283,19 @@ internal static class DesktopMenu
                     {
                         swallowView = IntPtr.Zero;
                         var hwnd = WindowFromPoint(ms.pt);
-                        var view = DesktopView(hwnd);
-                        if (view != IntPtr.Zero && ClassOf(hwnd) == "SysListView32" && !OverIcon(hwnd, ms.pt) && !ShiftDown())
+                        var view = ShellViewOf(hwnd, out bool desktop);
+                        if (view != IntPtr.Zero && !ShiftDown())
                         {
                             swallowView = view;
                             var pt = ms.pt;
-                            // Menü tuşa basılınca hazırlanmaya başlar; bırakınca hazırdır
-                            Application.Current?.Dispatcher.BeginInvoke(() => Prepare(view, pt));
+                            // Masaüstünde boş yer: hemen (bizim süreçte) kurulur. Simge ya da Gezgin: ne tıklandığı
+                            // arka planda bulunur (UI Automation + kabuk), menü bırakınca kurulur
+                            if (desktop && !OverIcon(hwnd, ms.pt))
+                            {
+                                var t = new Target(view, pt, true, null, null);
+                                pending = Task.FromResult<Target?>(t);
+                            }
+                            else pending = Task.Run(() => Find(view, pt, desktop));
                             return (IntPtr)1; // Explorer'a gitmesin
                         }
                     }
@@ -328,19 +344,28 @@ internal static class DesktopMenu
         }
     }
 
-    static ContextMenu? prepared, openMenu;
+    static ContextMenu? openMenu;
+    static volatile Task<Target?>? pending;
 
-    static void Prepare(IntPtr view, Native.POINT pt)
-    {
-        App.Perf("sağ tık: hazırla");
-        prepared = Build(view, pt);
-        App.Perf("sağ tık: hazır");
-    }
+    /// <param name="Paths">Seçili öğeler (null: klasörün boş yeri)</param>
+    /// <param name="Folder">Gezgindeki klasör (masaüstünde null)</param>
+    record Target(IntPtr View, Native.POINT Pt, bool Desktop, string[]? Paths, string? Folder);
 
-    static void ShowPrepared(IntPtr view, Native.POINT pt)
+    static async void ShowPrepared(IntPtr view, Native.POINT pt)
     {
-        var menu = prepared;
-        prepared = null;
+        ContextMenu? menu = null;
+        try
+        {
+            var task = pending;
+            pending = null;
+            if (task != null && await Task.WhenAny(task, Task.Delay(2000)) == task && task.Result is { } target)
+            {
+                App.Perf("sağ tık: hedef bulundu");
+                menu = Build(target);
+                App.Perf("sağ tık: menü kuruldu");
+            }
+        }
+        catch (Exception ex) { App.Log(ex); }
         if (menu != null)
         {
             // Önceki menü hâlâ açıksa önce kapansın; kapanırken fareyi bırakması yenisini de kapatmasın
@@ -364,19 +389,22 @@ internal static class DesktopMenu
     static IntPtr currentMenu;
 
     /// <summary>Menüyü kurar (henüz açmaz). Kurulamazsa null.</summary>
-    static ContextMenu? Build(IntPtr view, Native.POINT pt)
+    // Explorer'ın kendi menü nesnesi süreçler arası taşınamıyor (IContextMenu'nun aracısı yok): menü bizim süreçte,
+    // tıklanan öğelerin/klasörün yolundan kurulur
+    static ContextMenu? Build(Target t)
     {
+        var view = t.View;
+        var pt = t.Pt;
         try
         {
             Release();
-            // 1) Masaüstü görünümünün kendi menüsü (Görünüm, Sırala dahil) — uzak COM; olmazsa
-            // 2) Masaüstü klasörünün arka plan menüsü (bizim süreçte; Görünüm/Sırala yok, onları biz ekleriz)
-            bool full = true;
-            var cm = Try(BackgroundMenu, "görünüm menüsü");
-            if (cm == null) { cm = Try(FolderMenu, "klasör menüsü"); full = false; }
+            bool items = t.Paths is { Length: > 0 };
+            var cm = items ? Try(() => ItemsMenu(t.Paths!, view), "öğe menüsü")
+                : t.Folder != null ? Try(() => BackgroundOf(t.Folder, view), "klasör menüsü")
+                : Try(FolderMenu, "masaüstü menüsü");
             if (cm == null) return null;
             IntPtr hmenu = CreatePopupMenu();
-            int hr = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL);
+            int hr = cm.QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL | (items ? CMF_CANRENAME : 0));
             if (hr < 0) { App.Log($"Masaüstü menüsü: QueryContextMenu 0x{hr:X8}"); DestroyMenu(hmenu); Marshal.ReleaseComObject(cm); return null; }
             current = cm;
             current2 = cm as IContextMenu2;
@@ -385,7 +413,7 @@ internal static class DesktopMenu
             // İmleç menünün içinde kalsın: köşe yuvarlak (saydam) olduğundan imleç tam köşedeyken fare masaüstüne
             // "geçiyor", menü fareyi kaybedip hemen kapanıyordu
             var menu = new ContextMenu { Placement = PlacementMode.MousePoint, HorizontalOffset = -8, VerticalOffset = -8 };
-            if (!full) AddViewItems(menu.Items, view);
+            if (!items) AddViewItems(menu.Items, view, t.Desktop);
             Fill(menu.Items, hmenu, view, pt);
             if (menu.Items.Count == 0) { Release(); return null; }
             // Kapanınca sadece kendi kabuk nesnelerini bırakır: menü açıkken başka yere sağ tıklanınca yeni menü
@@ -477,9 +505,9 @@ internal static class DesktopMenu
     }
 
     /// <summary>Klasör menüsünde olmayan, masaüstüne ait öğeler: Yenile ve simgeleri göster/gizle.</summary>
-    static void AddViewItems(ItemCollection items, IntPtr view)
+    static void AddViewItems(ItemCollection items, IntPtr view, bool desktop)
     {
-        var list = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+        var list = FindWindowEx(view, IntPtr.Zero, desktop ? "SysListView32" : "DirectUIHWND", null);
         var refresh = new MenuItem { Header = "Yenile", InputGestureText = "F5" };
         refresh.Click += (_, _) =>
         {
@@ -489,48 +517,164 @@ internal static class DesktopMenu
         var icons = new MenuItem { Header = "Masaüstü simgelerini göster", IsCheckable = true, IsChecked = list != IntPtr.Zero && Native.IsWindowVisible(list) };
         icons.Click += (_, _) => PostMessage(view, 0x0111 /*WM_COMMAND*/, (IntPtr)0x7402, IntPtr.Zero); // Explorer'ın kendi "simgeleri göster" komutu
         items.Add(refresh);
-        items.Add(icons);
+        if (desktop) items.Add(icons);
         items.Add(new Separator());
     }
 
-    /// <summary>Masaüstü görünümünün arka plan menüsü (Explorer'daki gerçek görünümden, uzak COM ile).</summary>
-    // Masaüstü görünümü önbellekte: her sağ tıkta Explorer'a 5 ayrı çağrı yapılmasın (gecikmenin sebebi)
-    static IShellView? cachedView;
+    // ---------------------------------------------------------------- Ne tıklandı? (arka plan iş parçacığında)
+    // Gezginin klasör görünümü (pencere tutamacına göre) önbellekte: her sağ tıkta tüm pencereler taranmasın
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, object> documents = new();
 
-    static IContextMenu? BackgroundMenu()
+    static Target? Find(IntPtr view, Native.POINT pt, bool desktop)
     {
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            try
-            {
-                cachedView ??= FindDesktopView();
-                if (cachedView == null) return null;
-                Guid cmIid = IID_IContextMenu;
-                if (cachedView.GetItemObject(SVGIO_BACKGROUND, ref cmIid, out var pcm) != 0 || pcm == IntPtr.Zero) throw new COMException("GetItemObject");
-                try { return (IContextMenu)Marshal.GetObjectForIUnknown(pcm); }
-                finally { Marshal.Release(pcm); }
-            }
-            catch when (attempt == 0) { cachedView = null; } // Explorer yeniden başladıysa: bir kez baştan bul
-        }
-        return null;
-    }
-
-    static IShellView? FindDesktopView()
-    {
-        var type = Type.GetTypeFromCLSID(CLSID_ShellWindows);
-        if (type == null || Activator.CreateInstance(type) is not IShellWindows windows) return null;
-        object loc = 0;     // CSIDL_DESKTOP
-        object? root = null; // VT_EMPTY
-        var disp = windows.FindWindowSW(ref loc, ref root, SWC_DESKTOP, out _, SWFO_NEEDDISPATCH);
-        if (disp is not IServiceProvider sp) return null;
-        Guid sid = SID_STopLevelBrowser, iid = IID_IShellBrowser;
-        if (sp.QueryService(ref sid, ref iid, out var pBrowser) != 0 || pBrowser == IntPtr.Zero) return null;
         try
         {
-            var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(pBrowser);
-            return browser.QueryActiveShellView(out var shellView) == 0 ? shellView : null;
+            int kind = Classify(pt);
+            if (kind < 0) return null; // sütun başlığı, kaydırma çubuğu...: Windows'un kendi menüsü
+            object? doc = DocumentOf(view, desktop);
+            if (doc == null) return null;
+            string? folder = desktop ? null : Prop(Prop(Prop(doc, "Folder"), "Self"), "Path") as string;
+            if (kind == 0) return desktop || folder != null ? new Target(view, pt, desktop, null, folder) : null;
+            var selected = Call(doc, "SelectedItems");
+            int n = Prop(selected, "Count") is int c ? c : 0;
+            var paths = new List<string>();
+            for (int i = 0; i < n; i++)
+                if (Prop(Call(selected, "Item", i), "Path") is string path && path.Length > 0) paths.Add(path);
+            return paths.Count > 0 ? new Target(view, pt, desktop, paths.ToArray(), folder) : null;
         }
-        finally { Marshal.Release(pBrowser); }
+        catch (Exception ex)
+        {
+            documents.TryRemove(view, out _);
+            App.Log($"Sağ tık menüsü (hedef): {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>1: öğe (gerekirse seçilir), 0: boş yer, -1: başka bir şey (başlık, kaydırma çubuğu).</summary>
+    static int Classify(Native.POINT pt)
+    {
+        var el = System.Windows.Automation.AutomationElement.FromPoint(new Point(pt.X, pt.Y));
+        var walker = System.Windows.Automation.TreeWalker.ControlViewWalker;
+        for (int i = 0; el != null && i < 8; i++, el = walker.GetParent(el))
+        {
+            var ct = el.Current.ControlType;
+            if (ct == System.Windows.Automation.ControlType.ListItem || ct == System.Windows.Automation.ControlType.DataItem)
+            {
+                // Windows gibi: seçili olmayan öğeye sağ tıklayınca yalnız o seçilir; seçiliyse seçim korunur
+                if (el.TryGetCurrentPattern(System.Windows.Automation.SelectionItemPattern.Pattern, out var p)
+                    && p is System.Windows.Automation.SelectionItemPattern sel && !sel.Current.IsSelected)
+                    sel.Select();
+                return 1;
+            }
+            if (ct == System.Windows.Automation.ControlType.Header || ct == System.Windows.Automation.ControlType.HeaderItem
+                || ct == System.Windows.Automation.ControlType.ScrollBar || ct == System.Windows.Automation.ControlType.Thumb)
+                return -1;
+            if (ct == System.Windows.Automation.ControlType.List) return 0;
+        }
+        return 0;
+    }
+
+    /// <summary>Görünümün kabuk otomasyon nesnesi (ShellFolderView: Folder, SelectedItems).</summary>
+    static object? DocumentOf(IntPtr view, bool desktop)
+    {
+        if (documents.TryGetValue(view, out var cached))
+        {
+            if (Native.IsWindow(view)) return cached;
+            documents.TryRemove(view, out _);
+        }
+        var type = Type.GetTypeFromCLSID(CLSID_ShellWindows);
+        if (type == null || Activator.CreateInstance(type) is not IShellWindows windows) return null;
+        object? doc = null;
+        if (desktop)
+        {
+            object loc = 0;     // CSIDL_DESKTOP
+            object? root = null; // VT_EMPTY
+            doc = Prop(windows.FindWindowSW(ref loc, ref root, SWC_DESKTOP, out _, SWFO_NEEDDISPATCH), "Document");
+        }
+        else
+        {
+            for (int i = 0, n = windows.Count; i < n && doc == null; i++)
+            {
+                object? w = null;
+                try { w = windows.Item(i); } catch { }
+                if (w is not IServiceProvider sp) continue;
+                // Sekmeli Gezgin'de aynı pencerede birden çok görünüm var: etkin görünümün penceresi eşleşmeli
+                Guid sid = SID_STopLevelBrowser, iid = IID_IShellBrowser;
+                if (sp.QueryService(ref sid, ref iid, out var pBrowser) != 0 || pBrowser == IntPtr.Zero) continue;
+                try
+                {
+                    var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(pBrowser);
+                    if (browser.QueryActiveShellView(out var sv) == 0 && sv != null && sv.GetWindow(out var h) == 0 && h == view)
+                        doc = Prop(w, "Document");
+                }
+                catch { }
+                finally { Marshal.Release(pBrowser); }
+            }
+        }
+        if (doc != null) documents[view] = doc;
+        return doc;
+    }
+
+    static object? Prop(object? o, string name) =>
+        o?.GetType().InvokeMember(name, System.Reflection.BindingFlags.GetProperty, null, o, null);
+
+    static object? Call(object? o, string name, params object[] args) =>
+        o?.GetType().InvokeMember(name, System.Reflection.BindingFlags.InvokeMethod, null, o, args);
+
+    // ---------------------------------------------------------------- Menü nesneleri (bizim süreçte)
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHParseDisplayName(string name, IntPtr bc, out IntPtr pidl, uint sfgaoIn, out uint sfgaoOut);
+    [DllImport("shell32.dll")] static extern int SHBindToParent(IntPtr pidl, ref Guid riid, out IntPtr ppv, out IntPtr last);
+    [DllImport("shell32.dll")] static extern IntPtr ILFindLastID(IntPtr pidl);
+    [DllImport("ole32.dll")] static extern void CoTaskMemFree(IntPtr p);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    static readonly Guid IID_IShellFolder = new("000214E6-0000-0000-C000-000000000046");
+
+    /// <summary>Seçili öğelerin menüsü (Aç, Birlikte aç, Kes, Kopyala, Sil, Yeniden adlandır, Özellikler...).</summary>
+    static IContextMenu? ItemsMenu(string[] paths, IntPtr owner)
+    {
+        var abs = new List<IntPtr>();
+        IntPtr pParent = IntPtr.Zero;
+        try
+        {
+            foreach (var path in paths)
+                if (SHParseDisplayName(path, IntPtr.Zero, out var pidl, 0, out _) == 0 && pidl != IntPtr.Zero) abs.Add(pidl);
+            if (abs.Count == 0) return null;
+            Guid sf = IID_IShellFolder;
+            if (SHBindToParent(abs[0], ref sf, out pParent, out _) != 0 || pParent == IntPtr.Zero) return null;
+            var parent = (IShellFolder)Marshal.GetObjectForIUnknown(pParent);
+            var children = abs.Select(ILFindLastID).ToArray();
+            Guid cm = IID_IContextMenu;
+            if (parent.GetUIObjectOf(owner, (uint)children.Length, children, ref cm, IntPtr.Zero, out var p) != 0 || p == IntPtr.Zero) return null;
+            try { return (IContextMenu)Marshal.GetObjectForIUnknown(p); }
+            finally { Marshal.Release(p); }
+        }
+        finally
+        {
+            if (pParent != IntPtr.Zero) Marshal.Release(pParent);
+            foreach (var pidl in abs) CoTaskMemFree(pidl);
+        }
+    }
+
+    /// <summary>Gezginde klasörün boş yerinin menüsü (Yeni, Yapıştır, Özellikler...).</summary>
+    static IContextMenu? BackgroundOf(string folder, IntPtr owner)
+    {
+        if (SHGetDesktopFolder(out var desktop) != 0 || desktop == null) return null;
+        if (SHParseDisplayName(folder, IntPtr.Zero, out var pidl, 0, out _) != 0 || pidl == IntPtr.Zero) return null;
+        try
+        {
+            IShellFolder target = desktop;
+            Guid sf = IID_IShellFolder;
+            if (Marshal.ReadInt16(pidl) != 0 && desktop.BindToObject(pidl, IntPtr.Zero, ref sf, out var pf) == 0 && pf != IntPtr.Zero)
+            {
+                target = (IShellFolder)Marshal.GetObjectForIUnknown(pf);
+                Marshal.Release(pf);
+            }
+            Guid iid = IID_IContextMenu;
+            if (target.CreateViewObject(owner, ref iid, out var p) != 0 || p == IntPtr.Zero) return null;
+            try { return (IContextMenu)Marshal.GetObjectForIUnknown(p); }
+            finally { Marshal.Release(p); }
+        }
+        finally { CoTaskMemFree(pidl); }
     }
 
     static void Fill(ItemCollection items, IntPtr hmenu, IntPtr view, Native.POINT pt)
@@ -603,6 +747,21 @@ internal static class DesktopMenu
         if (current == null || id < 1) return;
         try
         {
+            // "Yeniden adlandır" görünümün kendisinde yapılır: Gezgin'i öne alıp F2
+            var verb = Marshal.AllocHGlobal(128);
+            try
+            {
+                if (current.GetCommandString((UIntPtr)(id - 1), 4 /*GCS_VERBW*/, IntPtr.Zero, verb, 64) == 0
+                    && string.Equals(Marshal.PtrToStringUni(verb), "rename", StringComparison.OrdinalIgnoreCase))
+                {
+                    Native.SetForegroundWindow(GetAncestor(view, 2 /*GA_ROOT*/));
+                    keybd_event(0x71 /*F2*/, 0, 0, UIntPtr.Zero);
+                    keybd_event(0x71, 0, 2 /*KEYUP*/, UIntPtr.Zero);
+                    return;
+                }
+            }
+            finally { Marshal.FreeHGlobal(verb); }
+
             var info = new CMINVOKECOMMANDINFOEX
             {
                 cbSize = Marshal.SizeOf<CMINVOKECOMMANDINFOEX>(),
