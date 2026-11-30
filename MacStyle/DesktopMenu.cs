@@ -245,8 +245,23 @@ internal static class DesktopMenu
         return IntPtr.Zero;
     }
 
+    static volatile bool menuOpen;
+    static readonly uint ownPid = (uint)Environment.ProcessId;
+
     static IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
     {
+        // Menü açıkken menünün dışına (sol/orta) tıklanınca kapat; sağ tık aşağıda ayrıca işlenir
+        if (code == 0 && menuOpen && ((int)wParam == 0x0201 || (int)wParam == 0x0207 || (int)wParam == WM_RBUTTONDOWN))
+        {
+            try
+            {
+                var ms = Marshal.PtrToStructure<MSLL>(lParam);
+                GetWindowThreadProcessId(WindowFromPoint(ms.pt), out uint pid);
+                if (pid != ownPid)
+                    Application.Current?.Dispatcher.BeginInvoke(() => { if (openMenu != null) openMenu.IsOpen = false; });
+            }
+            catch { }
+        }
         if (code == 0 && ((int)wParam == WM_RBUTTONDOWN || (int)wParam == WM_RBUTTONUP))
         {
             try
@@ -434,7 +449,16 @@ internal static class DesktopMenu
             if (openMenu == menu) openMenu = null;
             if (Environment.TickCount64 - opened < 300) App.Log($"Masaüstü menüsü hemen kapandı ({Environment.TickCount64 - opened} ms)");
         };
-        TakeForeground();
+        // WPF menüsü fareyi yakalayamayınca (MacStyle önde değilken) hemen kapanıyordu: kendisi kapanmasın,
+        // dışarı tıklanınca biz kapatırız (fare kancası), öğe seçilince de kapanır
+        menu.StaysOpen = true;
+        menu.AddHandler(MenuItem.ClickEvent, new RoutedEventHandler((_, e) =>
+        {
+            if (e.OriginalSource is MenuItem { HasItems: false }) menu.IsOpen = false;
+        }));
+        menu.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) menu.IsOpen = false; };
+        menu.Opened += (_, _) => menuOpen = true;
+        menu.Closed += (_, _) => menuOpen = openMenu is { IsOpen: true };
         try { menu.IsOpen = true; }
         catch (Exception ex) { App.Log(ex); Release(); }
     }
