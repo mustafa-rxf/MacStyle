@@ -272,6 +272,7 @@ public partial class MenuBarWindow : Window
     CalendarWindow? calendar;
     SearchWindow? search;
     BatteryWindow? battery;
+    NotificationCenterWindow? notificationCenter;
     public static MenuBarWindow? Instance { get; private set; }
 
     // Not: Açık paneli burada önceden kapatmıyoruz. Önce yenisi açılır (odağı alır), eskisi kendiliğinden kapanır;
@@ -303,6 +304,7 @@ public partial class MenuBarWindow : Window
             () => PopupPanel.Prepare(ref wifi, () => new WifiWindow()),
             () => PopupPanel.Prepare(ref calendar, () => new CalendarWindow()),
             () => PopupPanel.Prepare(ref search, () => new SearchWindow()),
+            () => PopupPanel.Prepare(ref notificationCenter, () => new NotificationCenterWindow()),
         };
         int i = 0;
         void Next()
@@ -322,7 +324,10 @@ public partial class MenuBarWindow : Window
         Dispatcher.BeginInvoke(Next, DispatcherPriority.ApplicationIdle);
     }
 
-    void Clock_Click(object sender, RoutedEventArgs e) => PopupPanel.Toggle(ref calendar, () => new CalendarWindow());
+    // macOS gibi: saate tıklayınca Bildirim Merkezi açılır (takvim, içindeki takvim widget'ından açılır)
+    void Clock_Click(object sender, RoutedEventArgs e) => OpenNotificationCenter();
+    public void OpenNotificationCenter() => PopupPanel.Toggle(ref notificationCenter, () => new NotificationCenterWindow());
+    public void OpenCalendar() => PopupPanel.Toggle(ref calendar, () => new CalendarWindow());
 
     void Logo_Click(object sender, RoutedEventArgs e)
     {

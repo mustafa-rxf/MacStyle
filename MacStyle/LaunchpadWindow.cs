@@ -168,8 +168,8 @@ internal sealed class LaunchpadWindow : Window
         // Arka plan: macOS gibi bulanık duvar kağıdı (pencereler görünmez)
         var bd = Widgets.Wallpaper ?? Backdrop.FromWallpaper();
         background.Background = bd != null
-            ? Frozen(new ImageBrush(bd.Image) { Stretch = Stretch.UniformToFill })
-            : Frozen(new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x22)));
+            ? new ImageBrush(bd.Image) { Stretch = Stretch.UniformToFill }
+            : new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x22));
 
         // Izgara ölçüleri ekran boyutuna göre
         pageWidth = Math.Min(screenW - 160, 1400);
@@ -268,7 +268,12 @@ internal sealed class LaunchpadWindow : Window
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         stack.Children.Add(image);
         stack.Children.Add(label);
-        var tile = new Border { Background = Brushes.Transparent, Child = stack, Tag = entry, Cursor = Cursors.Hand, ToolTip = entry.Name };
+        // Sadece simge + ad tıklanabilir; hücredeki boşluk "boşluğa tıklama" sayılır (Launchpad kapanır)
+        var tile = new Border
+        {
+            Background = Brushes.Transparent, Child = stack, Tag = entry, Cursor = Cursors.Hand, ToolTip = entry.Name,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(6, 4, 6, 4),
+        };
         tile.MouseLeftButtonDown += (_, e) => { tile.Opacity = 0.55; e.Handled = true; };
         tile.MouseLeave += (_, _) => tile.Opacity = 1;
         tile.MouseLeftButtonUp += (_, e) =>

@@ -25,7 +25,7 @@
   - **Control Center:** Wi-Fi, Bluetooth, battery, Energy Saver, power mode, brightness and volume.
   - **Wi-Fi menu:** an on/off switch, the network list, password entry, and connect/success/wrong-password animations.
   - **Battery panel:** charge, time remaining, power mode and Energy Saver.
-  - **Calendar and clock.**
+  - **Notification Center:** click the clock. Your Windows notifications as cards (click to open the app, hover to dismiss, *Temizle* to clear all), with calendar, weather and system widgets below. The list is only read while the panel is open.
   - **Search:** a Spotlight-style launcher for apps (including Steam games), settings, quick math, files and the web.
 - **Dock.**
   - Pinned apps, running-app indicators and frequently used apps. Everything pinned to the Windows taskbar (including Store apps and Edge sites) is pinned to the Dock as well.
@@ -34,7 +34,8 @@
   - Works on stacked dual screens such as the ASUS Zenbook Duo: the Dock never leaks onto the second screen.
 - **Liquid Glass.** Panels refract and blur what is behind them, with light-catching edges. The glass is computed once when a panel opens, so it costs nothing at rest.
 - **Mac-style Alt+Tab** app switcher.
-- **Desktop widgets:** clock, calendar, battery and notes, freely placed.
+- **Launchpad:** the first icon in the Dock. All your apps in a full-screen grid over the blurred wallpaper, with pages (scroll, arrow keys or the dots) and type-to-filter search.
+- **Desktop widgets:** clock, calendar, battery, notes, weather (any city, via Open-Meteo, no API key) and system (CPU, memory, disk), freely placed.
 - **Six original wallpapers** (rolling hills at dusk and night, liquid glass ribbons, ocean flow and more), one click away in the logo menu under *Duvar Kağıdı*.
 - **Mac-style lock screen** (optional): the lock screen shows your desktop wallpaper and follows it when it changes, with Spotlight images and tips turned off. Your previous lock screen settings are restored when you turn it off.
 - **Hides the Windows taskbar** while running. The taskbar is restored on exit, on crash recovery and on uninstall.

@@ -79,7 +79,6 @@ public partial class CalendarWindow : Window
 
     void Notifications_Click(object sender, RoutedEventArgs e)
     {
-        Close();
-        Native.SendWinKey('N');
+        MenuBarWindow.Instance?.OpenNotificationCenter();
     }
 }
