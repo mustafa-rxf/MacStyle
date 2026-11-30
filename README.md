@@ -35,6 +35,7 @@
 - **Liquid Glass.** Panels refract and blur what is behind them, with light-catching edges. The glass is computed once when a panel opens, so it costs nothing at rest.
 - **Mac-style Alt+Tab** app switcher.
 - **Downloads stack** next to the Trash: your latest downloads in a glass panel above the Dock (click to open, right-click to show in folder).
+- **Mac-style notifications:** new notifications slide in at the top right under the menu bar, like macOS (click to open the app, hover for ✕). Windows' own bottom-right banners are hidden with Do Not Disturb (alarms only); your previous setting comes back when MacStyle closes. New notifications are noticed through the shell's notification counter, without polling. Turn off with *Mac tarzı bildirimler* in the logo menu → MacStyle.
 - **Launchpad:** the first icon in the Dock. All your apps in a full-screen grid over the blurred wallpaper, with pages (scroll, arrow keys or the dots) and type-to-filter search.
 - **Desktop widgets:** clock, calendar, battery, notes, weather (any city, via Open-Meteo, no API key) and system (CPU, memory, disk), freely placed.
 - **Now Playing widget with lyrics:** cover, progress and controls for Spotify, YouTube or any media app, with time-synced lyrics from [LRCLIB](https://lrclib.net) that scroll like Apple Music. It shrinks when a song has no lyrics, and lyrics can be turned off from its right-click menu.

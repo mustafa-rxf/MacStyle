@@ -388,6 +388,14 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(taskbar);
         sub.Items.Add(glass);
         sub.Items.Add(lockScreen);
+        var macNotif = new MenuItem { Header = "Mac tarzı bildirimler (sağ üstte)", IsCheckable = true, IsChecked = App.Config.MacNotifications };
+        macNotif.Click += (_, _) =>
+        {
+            App.Config.MacNotifications = macNotif.IsChecked;
+            App.Config.Save();
+            if (macNotif.IsChecked) MacNotifications.Start(); else MacNotifications.Stop();
+        };
+        sub.Items.Add(macNotif);
         // Kilit ekranı teması (Mac tarzı kilit ekranı açıkken kilit ekranına yüklenen DLL kullanır)
         var lockTheme = new MenuItem { Header = "Kilit ekranı teması" };
         foreach (var (key, name) in new[] { ("sonoma", "Sonoma"), ("tahoe", "Tahoe (büyük, kalın)"), ("minimal", "Minimal (küçük saat)"), ("vertical", "Dikey (saat ve dakika alt alta)") })

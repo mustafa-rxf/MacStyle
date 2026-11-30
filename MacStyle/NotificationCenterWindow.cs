@@ -22,7 +22,6 @@ internal sealed class NotificationCenterWindow : Window
     readonly ScrollViewer scroller;
     readonly TextBlock status;
     readonly Button permission, clear;
-    readonly DispatcherTimer poll = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
     /// <summary>Ekrandaki kartlar (bildirim kimliğine göre). Liste baştan kurulmaz; sadece değişenler eklenip çıkarılır.</summary>
     readonly Dictionary<uint, Shown> shown = new();
     sealed class Shown
@@ -110,8 +109,10 @@ internal sealed class NotificationCenterWindow : Window
         Content = root;
         PopupPanel.Attach(this, root);
 
-        poll.Tick += async (_, _) => await ReloadAsync();
-        IsVisibleChanged += (_, e) => { if (!(bool)e.NewValue) poll.Stop(); };
+        // Açıkken bildirim gelir/silinirse liste tazelenir (Windows'un bildirim sayacı dinlenir; yoklama yok)
+        Action onChange = () => { if (IsVisible && access == NotificationFeed.Access.Allowed) _ = ReloadAsync(); };
+        NotificationFeed.Changed += onChange;
+        Closed += (_, _) => NotificationFeed.Changed -= onChange;
         PopupPanel.OnOpen(this, async () =>
         {
             // macOS gibi: kartlar ve widget'lar sağdan sırayla kayarak gelir
@@ -120,7 +121,6 @@ internal sealed class NotificationCenterWindow : Window
             foreach (var w in widgets) SlideIn(w, i++ * 35);
             access = await NotificationFeed.EnsureAccessAsync();
             await ReloadAsync();
-            if (access == NotificationFeed.Access.Allowed && IsVisible) poll.Start();
         });
     }
 

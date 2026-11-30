@@ -75,6 +75,24 @@ public partial class App : Application
             try { Wallpapers.Apply(e.Args[1]); } catch (Exception ex) { Log(ex); Shutdown(1); return; }
             Shutdown(0); return;
         }
+        // Geliştirme: yeni bildirim olayı geliyor mu?  --notiftest <dosya>
+        if (e.Args.Length == 2 && e.Args[0] == "--notiftest")
+        {
+            var log = e.Args[1];
+            void W(string m) => File.AppendAllText(log, $"{DateTime.Now:HH:mm:ss.fff} {m}" + Environment.NewLine);
+            try
+            {
+                var l = global::Windows.UI.Notifications.Management.UserNotificationListener.Current;
+                W("erişim " + l.GetAccessStatus());
+                l.NotificationChanged += (_, a) => W($"OLAY {a.ChangeKind} {a.UserNotificationId}");
+                W("abone olundu");
+            }
+            catch (Exception ex) { W("HATA " + ex.GetType().Name + " " + ex.Message); }
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+            t.Tick += (_, _) => Shutdown();
+            t.Start();
+            return;
+        }
         // Geliştirme: söz aramasını dener:  --lyrics <sanatçı> <şarkı> <saniye> <dosya>
         if (e.Args.Length == 5 && e.Args[0] == "--lyrics")
         {
@@ -165,7 +183,7 @@ public partial class App : Application
         if (e.Args.Length >= 1 && e.Args[0] == "--quit")
         {
             QuitOthers();
-            if (e.Args.Contains("--uninstall")) { try { AutoStart = false; } catch { } }
+            if (e.Args.Contains("--uninstall")) { try { AutoStart = false; } catch { } MacNotifications.Restore(); }
             Shutdown(); return;
         }
 
@@ -232,7 +250,7 @@ public partial class App : Application
     internal static void WarmUp(double delaySeconds = 3)
     {
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(delaySeconds) };
-        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); LockScreenMod.Preload(); };
+        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); LockScreenMod.Preload(); MacNotifications.Start(); };
         t.Start();
     }
 
@@ -259,6 +277,7 @@ public partial class App : Application
         dock?.Close();
         AppSwitcher.Stop();
         DesktopMenu.Stop();
+        MacNotifications.Stop();
         TaskbarHider.Restore();
     }
 

@@ -51,6 +51,10 @@ public sealed class Config
     public List<WidgetConfig> Widgets { get; set; } = new();
     /// <summary>Masaüstünün boş yerine sağ tıklayınca Windows menüsü yerine Mac tarzı (Liquid Glass) menü.</summary>
     public bool MacDesktopMenu { get; set; } = true;
+    /// <summary>Bildirimler macOS gibi sağ üstten gelsin (Windows'un sağ alttaki balonları gizlenir).</summary>
+    public bool MacNotifications { get; set; } = true;
+    /// <summary>MacStyle'ın gizlemeden önceki Rahatsız Etme profili (kapanınca geri yüklenir).</summary>
+    public string? QuietHoursBackup { get; set; }
     /// <summary>Kilit ekranı teması: sonoma, tahoe, minimal, vertical.</summary>
     public string LockTheme { get; set; } = "sonoma";
     /// <summary>Kilit ekranında dakika değişince saat kayarak belirsin.</summary>
