@@ -152,6 +152,33 @@ internal sealed class DownloadsWindow : Window
         return tile;
     }
 
+    /// <summary>
+    /// Dock'taki simge: macOS'taki gibi mavi klasör, önünde kabartma çember içinde aşağı ok
+    /// (vektör, her boyutta net; diğer simgeler gibi kenar boşluklu).
+    /// </summary>
+    public static ImageSource DockIcon()
+    {
+        var g = new DrawingGroup();
+        g.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 100, 100))));
+        // Arka kapak (sekmeli)
+        var back = Geometry.Parse("M10,26 Q10,19 17,19 H37 Q41,19 43.5,22.5 L46.5,27 H83 Q90,27 90,34 V79 Q90,86 83,86 H17 Q10,86 10,79 Z");
+        g.Children.Add(new GeometryDrawing(new LinearGradientBrush(Color.FromRgb(0x4F, 0xAC, 0xF7), Color.FromRgb(0x2A, 0x80, 0xE4), 90), null, back));
+        // Ön kapak
+        var front = new RectangleGeometry(new Rect(10, 35, 80, 51), 7, 7);
+        g.Children.Add(new GeometryDrawing(new LinearGradientBrush(Color.FromRgb(0x86, 0xCD, 0xFF), Color.FromRgb(0x4E, 0xA6, 0xF4), 90),
+            new Pen(new SolidColorBrush(Color.FromArgb(0x55, 0x1E, 0x6F, 0xD0)), 0.8), front));
+        // Ön kapağın üst kenarında ince parlaklık
+        g.Children.Add(new GeometryDrawing(null, new Pen(new SolidColorBrush(Color.FromArgb(0x90, 0xFF, 0xFF, 0xFF)), 1.2),
+            new LineGeometry(new Point(16, 36.2), new Point(84, 36.2))));
+        // Kabartma: çember içinde aşağı ok
+        var ink = new Pen(new SolidColorBrush(Color.FromArgb(0xB0, 0x1C, 0x6C, 0xD6)), 3.6) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+        g.Children.Add(new GeometryDrawing(null, ink, new EllipseGeometry(new Point(50, 61), 14, 14)));
+        g.Children.Add(new GeometryDrawing(null, ink, Geometry.Parse("M50,52.5 V68 M43.5,62 L50,68.5 L56.5,62")));
+        var img = new DrawingImage(g);
+        img.Freeze();
+        return img;
+    }
+
     static void Appear(UIElement tile, TranslateTransform move, TimeSpan delay)
     {
         var ease = new QuinticEase { EasingMode = EasingMode.EaseOut };

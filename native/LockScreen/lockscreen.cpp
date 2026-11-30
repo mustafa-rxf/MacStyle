@@ -19,6 +19,7 @@
 #include <roapi.h>
 #include <winstring.h>
 #include <cmath>
+#include <vector>
 #include <cwctype>
 #include <cwchar>
 #include "xaml_abi.h"
@@ -296,6 +297,89 @@ Size DesiredOf(ITextBlock* tb)
     return s;
 }
 
+// ---------------------------------------------------------------- Konuma göre gizleme
+// Windows sürümleri arasında haber/widget/durum öğelerinin adları değişiyor. Adı bilinmese de: saat ve tarih
+// dışında, ekranın alt yarısındaki ve sağ üst köşesindeki (tam ekran olmayan) her öğe gizlenir.
+
+IUnknown* Identity(IUnknown* u)
+{
+    IUnknown* id = nullptr;
+    if (u) u->QueryInterface(IID_IUnknown, reinterpret_cast<void**>(&id));
+    if (id) id->Release(); // sadece karşılaştırma için (nesne ağaçta yaşıyor)
+    return id;
+}
+
+std::vector<IUnknown*> g_keep;      // saat, tarih
+std::vector<IUnknown*> g_ancestors; // onların üst öğeleri (gizlenmez, içine girilir)
+
+bool Contains(const std::vector<IUnknown*>& v, IUnknown* x)
+{
+    for (auto* y : v) if (y == x) return true;
+    return false;
+}
+
+void CollectAncestors(ITextBlock* tb)
+{
+    if (!tb) return;
+    g_keep.push_back(Identity(tb));
+    Ptr<IDependencyObject> cur;
+    cur.attach(As<IDependencyObject>(tb));
+    for (int i = 0; i < 80 && cur; ++i)
+    {
+        Ptr<IDependencyObject> parent;
+        parent.attach(Parent(cur.p));
+        if (!parent) break;
+        g_ancestors.push_back(Identity(parent.p));
+        cur.attach(parent.detach());
+    }
+}
+
+void HideByPlace(IDependencyObject* d, IUIElement* rootUi, double W, double H, int depth)
+{
+    if (!d || depth > 60) return;
+    IUnknown* id = Identity(d);
+    if (Contains(g_keep, id)) return; // saatin/tarihin kendisi ve içi
+    if (!Contains(g_ancestors, id) && depth > 0)
+    {
+        Ptr<IFrameworkElement> fe;
+        fe.attach(As<IFrameworkElement>(d));
+        Ptr<IUIElement> ui;
+        ui.attach(As<IUIElement>(d));
+        if (fe && ui)
+        {
+            DOUBLE w = 0, h = 0;
+            fe->get_ActualWidth(&w);
+            fe->get_ActualHeight(&h);
+            if (w > 0 && h > 0 && w < W * 0.95 && h < H * 0.6)
+            {
+                Point at{0, 0};
+                IInspectable* gt = nullptr;
+                if (SUCCEEDED(ui->TransformToVisual(rootUi, &gt)) && gt)
+                {
+                    Ptr<IGeneralTransform> g;
+                    g.attach(As<IGeneralTransform>(gt));
+                    gt->Release();
+                    if (g) g->TransformPoint(Point{0, 0}, &at);
+                }
+                bool bottom = at.Y > H * 0.5;
+                bool topRight = at.Y < H * 0.25 && at.X > W * 0.55;
+                if (bottom || topRight)
+                {
+                    ui->put_Visibility(1 /*Collapsed*/);
+                    return;
+                }
+            }
+        }
+    }
+    int n = ChildCount(d);
+    for (int i = 0; i < n; ++i)
+    {
+        Ptr<IDependencyObject> c;
+        c.attach(Child(d, i));
+        if (c) HideByPlace(c.p, rootUi, W, H, depth + 1);
+    }
+}
+
 // Saat ve tarih ekranın ortasına (tarih üstte). Yerleşim değişmez, sadece kaydırılır.
 void Position(IUIElement* rootUi, double W, double H)
 {
@@ -375,6 +459,12 @@ void Apply()
         }
         Hide(root.p, kExtras, sizeof(kExtras) / sizeof(*kExtras), false);
         Hide(root.p, kDim, sizeof(kDim) / sizeof(*kDim), true);
+        // Adı bilinmeyen haber/widget/durum öğeleri: konuma göre (saat ve tarihin özgün yeri korunarak)
+        g_keep.clear();
+        g_ancestors.clear();
+        CollectAncestors(g_clock);
+        CollectAncestors(g_date);
+        HideByPlace(root.p, rootUi.p, W, H, 0);
         g_lastText[0] = 0;
     }
     if (!g_clockMove) return;

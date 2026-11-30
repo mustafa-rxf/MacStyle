@@ -584,7 +584,7 @@ public partial class DockWindow : Window
             });
         }
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
-        downloads.Icon = IconLoader.ForPath(DownloadsWindow.Folder, px);
+        downloads.Icon = DownloadsWindow.DockIcon();
     }
 
     IEnumerable<DockItem> AllItems => items.Concat(extras);
@@ -648,7 +648,7 @@ public partial class DockWindow : Window
         foreach (var it in AllItems)
             it.Icon = IconLoader.FromImageFile(it.IconFile, px) ?? IconLoader.ForApp(it.Id ?? it.Launch ?? it.Name, it.ExePath, it.Launch, it.Windows.FirstOrDefault(), px) ?? it.Icon;
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
-        downloads.Icon = IconLoader.ForPath(DownloadsWindow.Folder, px);
+        downloads.Icon = DownloadsWindow.DockIcon();
     }
 
     // En çok kullanılanlar listesi: Windows'un kaydından okunur, en fazla 10 dakikada bir tazelenir.

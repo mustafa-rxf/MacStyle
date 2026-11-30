@@ -158,6 +158,8 @@ public partial class MenuBarWindow : Window
         }
         else if (msg == 0x02B1 /*WM_WTSSESSION_CHANGE*/ && (int)wParam == 7 /*WTS_SESSION_LOCK*/)
             LockScreenMod.OnLocked();
+        else if (msg == 0x02B1 /*WM_WTSSESSION_CHANGE*/ && (int)wParam == 8 /*WTS_SESSION_UNLOCK*/)
+            LockScreenMod.OnUnlocked();
         else if (msg == WM_HOTKEY && (int)wParam == 1)
             OpenSearch();
         else if (msg == WM_DISPLAYCHANGE)

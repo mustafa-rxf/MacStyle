@@ -46,7 +46,7 @@ internal static class LockScreenMod
                         using (p)
                         {
                             if (p.SessionId != Process.GetCurrentProcess().SessionId) continue;
-                            if (!HasModule(p)) Inject(p.Id);
+                            if (LoadedCopy(p) == null) Inject(p.Id);
                             return;
                         }
                     }
@@ -59,10 +59,37 @@ internal static class LockScreenMod
         });
     }
 
-    static bool HasModule(Process p)
+    /// <summary>LockApp'e yüklenmiş DLL'in yolu (yoksa null).</summary>
+    static string? LoadedCopy(Process p)
     {
-        try { return p.Modules.Cast<ProcessModule>().Any(m => string.Equals(m.ModuleName, DllName, StringComparison.OrdinalIgnoreCase)); }
-        catch { return false; } // okunamıyorsa yine de yükle (DLL ikinci yüklemede bir şey yapmaz)
+        try { return p.Modules.Cast<ProcessModule>().FirstOrDefault(m => string.Equals(m.ModuleName, DllName, StringComparison.OrdinalIgnoreCase))?.FileName; }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Kilit açıldı: askıdaki kilit ekranında MacStyle'ın eski bir sürümünün DLL'i varsa kilit ekranı uygulaması kapatılır
+    /// (Windows onu bir sonraki kilitte yeniden başlatır, yeni sürüm yüklenir). İki sürüm aynı anda çalışıp çakışmasın.
+    /// </summary>
+    public static void OnUnlocked()
+    {
+        if (!Available) return;
+        Task.Run(() =>
+        {
+            try
+            {
+                string current = PrivateCopy();
+                foreach (var p in Process.GetProcessesByName("LockApp"))
+                    using (p)
+                    {
+                        if (p.SessionId != Process.GetCurrentProcess().SessionId) continue;
+                        var loaded = LoadedCopy(p);
+                        bool stale = loaded != null && !string.Equals(loaded, current, StringComparison.OrdinalIgnoreCase);
+                        // Özellik kapatıldıysa da: kilit ekranı bir sonraki kilitte Windows'un kendi haliyle açılsın
+                        if (stale || loaded != null && !App.Config.MacLockScreen) p.Kill();
+                    }
+            }
+            catch (Exception ex) { App.Log(ex); }
+        });
     }
 
     static void Inject(int pid)
