@@ -46,6 +46,29 @@ public partial class DockWindow : Window
     int xPx, yShownPx, yHiddenPx;
 
     public static DockWindow? Instance { get; private set; }
+    readonly DockItem downloads;
+    DownloadsWindow? downloadsPanel;
+
+    /// <summary>Dock'un üstünde açılan panel (İndirilenler) açıkken Dock gizlenmesin.</summary>
+    public void Hold(bool on)
+    {
+        if (on) { openMenus++; hideDelay.Stop(); }
+        else { openMenus = Math.Max(0, openMenus - 1); ScheduleHide(); }
+    }
+
+    void OpenDownloads(object sender)
+    {
+        // Bu tıklama, açık paneli "dışarı tıklama" olarak az önce kapattıysa yeniden açma
+        if ((DateTime.UtcNow - DownloadsWindow.ClosedAt).TotalMilliseconds < 350) return;
+        if (sender is FrameworkElement b)
+        {
+            double s = ShellWindow.Scale(this);
+            var center = b.PointToScreen(new Point(b.ActualWidth / 2, 0));
+            var top = Root.PointToScreen(new Point(0, 0));
+            PopupPanel.DockAnchor = new Point(center.X / s, top.Y / s);
+        }
+        PopupPanel.Toggle(ref downloadsPanel, () => new DownloadsWindow());
+    }
 
     public DockWindow()
     {
@@ -56,6 +79,8 @@ public partial class DockWindow : Window
         trash = new DockItem { Name = "Çöp Kutusu", IsTrash = true, Launch = "shell:RecycleBinFolder" };
         TrashHost.Content = trash;
         LaunchpadHost.Content = new DockItem { Name = "Launchpad", IsLaunchpad = true, Icon = LaunchpadWindow.DockIcon() };
+        downloads = new DockItem { Name = "İndirilenler", IsDownloads = true, Launch = DownloadsWindow.Folder };
+        DownloadsHost.Content = downloads;
 
         refreshSoon.Tick += (_, _) => { refreshSoon.Stop(); RefreshRunning(); };
         refreshLate.Tick += (_, _) => { refreshLate.Stop(); RefreshRunning(); };
@@ -508,7 +533,7 @@ public partial class DockWindow : Window
     int WidthPx(double scale)
     {
         double item = (double)Application.Current.Resources["ItemWidth"];
-        double dip = (items.Count + extras.Count + 2) * item   // Launchpad + uygulamalar + çöp kutusu
+        double dip = (items.Count + extras.Count + 3) * item   // Launchpad + uygulamalar + İndirilenler + çöp kutusu
                    + 11 * (extras.Count > 0 ? 2 : 1)            // ayırıcı çizgiler (1 + 2×5)
                    + 12                                          // köşeler büyük yuvarlak: iki yanda ek pay
                    + 10                          // iç kenar boşluğu (StackPanel Margin 5,0)
@@ -559,6 +584,7 @@ public partial class DockWindow : Window
             });
         }
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
+        downloads.Icon = IconLoader.ForPath(DownloadsWindow.Folder, px);
     }
 
     IEnumerable<DockItem> AllItems => items.Concat(extras);
@@ -622,6 +648,7 @@ public partial class DockWindow : Window
         foreach (var it in AllItems)
             it.Icon = IconLoader.FromImageFile(it.IconFile, px) ?? IconLoader.ForApp(it.Id ?? it.Launch ?? it.Name, it.ExePath, it.Launch, it.Windows.FirstOrDefault(), px) ?? it.Icon;
         trash.Icon = IconLoader.ForPath(IconLoader.RecycleBin, px);
+        downloads.Icon = IconLoader.ForPath(DownloadsWindow.Folder, px);
     }
 
     // En çok kullanılanlar listesi: Windows'un kaydından okunur, en fazla 10 dakikada bir tazelenir.
@@ -726,6 +753,7 @@ public partial class DockWindow : Window
         try
         {
             if (item.IsLaunchpad) { LaunchpadWindow.Toggle(); return; }
+            if (item.IsDownloads) { OpenDownloads(sender); return; }
             if (item.IsTrash) { Launch(item); return; }
 
             var wins = item.Windows.Where(IsWindow).ToList();
@@ -852,6 +880,7 @@ public partial class DockWindow : Window
             if (FindChild<Button>(Apps.ItemContainerGenerator.ContainerFromIndex(i)) is { } b) list.Add(b);
         for (int i = 0; i < extras.Count; i++)
             if (FindChild<Button>(Extras.ItemContainerGenerator.ContainerFromIndex(i)) is { } b) list.Add(b);
+        if (FindChild<Button>(DownloadsHost) is { } dl) list.Add(dl);
         if (FindChild<Button>(TrashHost) is { } t) list.Add(t);
         return list;
     }
@@ -955,6 +984,8 @@ public partial class DockWindow : Window
 
         if (item.IsLaunchpad)
             menu.Items.Add(Item("Aç", LaunchpadWindow.Toggle));
+        else if (item.IsDownloads)
+            menu.Items.Add(Item("İndirilenler klasörünü aç", () => Launch(item)));
         else if (item.IsTrash)
         {
             menu.Items.Add(Item("Aç", () => Launch(item)));
