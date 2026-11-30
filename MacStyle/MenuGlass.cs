@@ -41,7 +41,8 @@ internal static class MenuGlass
     static void Apply(FrameworkElement host, Border surface)
     {
         host.BeginAnimation(UIElement.OpacityProperty, null); // önceki açılışın animasyonu kalmasın
-        host.Opacity = 0; // cam hazır olana kadar görünmesin
+        // Cam hazır olana kadar görünmesin; tam 0 değil: saydam pencere fareyi geçirir, menü fareyi kaybedip kapanır
+        host.Opacity = 0.02;
         host.Dispatcher.BeginInvoke(() =>
         {
             try { Glass(surface); }
@@ -78,7 +79,7 @@ internal static class MenuGlass
         host.RenderTransformOrigin = new Point(0.5, 0);
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var d = TimeSpan.FromMilliseconds(150);
-        host.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110)));
+        host.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.02, 1, TimeSpan.FromMilliseconds(110)));
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.96, 1, d) { EasingFunction = ease });
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.96, 1, d) { EasingFunction = ease });
     }

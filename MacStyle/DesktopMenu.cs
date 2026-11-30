@@ -382,7 +382,9 @@ internal static class DesktopMenu
             current2 = cm as IContextMenu2;
             currentMenu = hmenu;
 
-            var menu = new ContextMenu { Placement = PlacementMode.MousePoint };
+            // İmleç menünün içinde kalsın: köşe yuvarlak (saydam) olduğundan imleç tam köşedeyken fare masaüstüne
+            // "geçiyor", menü fareyi kaybedip hemen kapanıyordu
+            var menu = new ContextMenu { Placement = PlacementMode.MousePoint, HorizontalOffset = -8, VerticalOffset = -8 };
             if (!full) AddViewItems(menu.Items, view);
             Fill(menu.Items, hmenu, view, pt);
             if (menu.Items.Count == 0) { Release(); return null; }
@@ -398,46 +400,6 @@ internal static class DesktopMenu
             return menu;
         }
         catch (Exception ex) { App.Log(ex); Release(); return null; }
-    }
-
-    static HwndSource? anchor;
-    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
-    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
-
-    /// <summary>
-    /// Sağ tık Explorer'a hiç ulaşmadığı için Windows ön plan iznini kimseye vermez; MacStyle arka plandayken açılan
-    /// menü fareyi yakalayamayıp hemen kapanıyordu (masaüstüne sol tık yapınca düzeliyordu). Menüden önce görünmez
-    /// bir pencereyi öne alırız.
-    /// </summary>
-    static void TakeForeground()
-    {
-        try
-        {
-            if (anchor == null)
-            {
-                anchor = new HwndSource(new HwndSourceParameters("MacStyle menü")
-                {
-                    WindowStyle = unchecked((int)0x80000000) /*WS_POPUP*/,
-                    ExtendedWindowStyle = 0x80 /*WS_EX_TOOLWINDOW*/,
-                    PositionX = -32000, PositionY = -32000, Width = 1, Height = 1,
-                });
-            }
-            Native.ShowWindow(anchor.Handle, 8 /*SW_SHOWNA*/);
-            var fg = Native.GetForegroundWindow();
-            if (fg == anchor.Handle) return;
-            // Alt tuşu hilesi kullanılmaz: sahte Alt basışı WPF menüsünü hemen kapatıyordu.
-            // Öndeki pencerenin giriş kuyruğuna bağlanınca SetForegroundWindow izinli olur.
-            uint me = GetCurrentThreadId();
-            uint other = fg != IntPtr.Zero ? Native.GetWindowThreadProcessId(fg, out _) : 0;
-            bool attached = other != 0 && other != me && AttachThreadInput(me, other, true);
-            try
-            {
-                BringWindowToTop(anchor.Handle);
-                Native.SetForegroundWindow(anchor.Handle);
-            }
-            finally { if (attached) AttachThreadInput(me, other, false); }
-        }
-        catch (Exception ex) { App.Log(ex); }
     }
 
     static void Open(ContextMenu menu)
