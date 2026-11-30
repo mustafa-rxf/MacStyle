@@ -23,7 +23,8 @@ internal static class Widgets
 {
     public static readonly (string Type, string Name)[] Types =
     {
-        ("Clock", "Saat"), ("Calendar", "Takvim"), ("Battery", "Pil"), ("Notes", "Notlar"), ("Music", "Şimdi Çalıyor (sözler)"),
+        ("Clock", "Saat"), ("Calendar", "Takvim"), ("Battery", "Pil"), ("Notes", "Notlar"),
+        ("Music", "Şimdi Çalıyor (sözler)"), ("Weather", "Hava Durumu"), ("System", "Sistem (CPU/RAM/Disk)"),
     };
 
     static readonly List<WidgetWindow> windows = new();
@@ -85,7 +86,6 @@ internal sealed class WidgetWindow : Window
     readonly Border surface;
     readonly Grid root;
     IntPtr hwnd;
-    Action? refresh;
     const double Radius = 26;
 
     public static Size SizeOf(string type) => type switch
@@ -95,6 +95,9 @@ internal sealed class WidgetWindow : Window
         "Music" => new Size(330, 340),
         _ => new Size(166, 166),
     };
+
+    /// <summary>Yazı alanı olan widget'lar odak alabilmeli.</summary>
+    static bool NeedsFocus(string type) => type is "Notes" or "Weather";
 
     public WidgetWindow(WidgetConfig cfg, bool animate)
     {
@@ -120,29 +123,25 @@ internal sealed class WidgetWindow : Window
             CornerRadius = new CornerRadius(Radius), BorderThickness = new Thickness(1.2),
             BorderBrush = (Brush)Application.Current.Resources["GlassEdge"], Opacity = 0.7, IsHitTestVisible = false,
         };
+        var view = new WidgetView(cfg, live: false);
         root.Children.Add(surface);
         root.Children.Add(rim);
-        root.Children.Add(BuildContent());
+        root.Children.Add(view);
         Content = root;
         Backdrop.Bind(this, surface, () => Widgets.Wallpaper);
 
         var menu = new ContextMenu();
+        foreach (var item in view.MenuItems()) menu.Items.Add(item);
+        if (menu.Items.Count > 0) menu.Items.Add(new Separator());
         var remove = new MenuItem { Header = "Widget'ı Kaldır" };
         remove.Click += (_, _) => Widgets.Remove(this);
-        if (cfg.Type == "Music")
-        {
-            var lyrics = new MenuItem { Header = "Sözleri Göster", IsCheckable = true, IsChecked = cfg.ShowLyrics };
-            lyrics.Click += (_, _) => { foreach (var v in root.Children.OfType<NowPlayingView>()) v.SetLyricsEnabled(lyrics.IsChecked); };
-            menu.Items.Add(lyrics);
-            menu.Items.Add(new Separator());
-        }
         menu.Items.Add(remove);
         ContextMenu = menu;
 
-        // Sürükleyerek taşı (not yazma alanı hariç)
+        // Sürükleyerek taşı (yazı alanları hariç)
         MouseLeftButtonDown += (_, e) =>
         {
-            if (e.OriginalSource is DependencyObject d && FindParent<TextBox>(d) != null) return;
+            if (e.OriginalSource is DependencyObject d && WidgetView.FindParent<TextBox>(d) != null) return;
             try { DragMove(); } catch { }
             Config.X = Left; Config.Y = Top;
             App.Config.Save();
@@ -151,16 +150,11 @@ internal sealed class WidgetWindow : Window
         SourceInitialized += (_, _) =>
         {
             hwnd = new WindowInteropHelper(this).Handle;
-            ShellWindow.Prepare(hwnd, rounded: true, noActivate: cfg.Type != "Notes");
+            ShellWindow.Prepare(hwnd, rounded: true, noActivate: !NeedsFocus(cfg.Type));
             HwndSource.FromHwnd(hwnd)!.AddHook(WndProc);
             SetWindowPos(hwnd, new IntPtr(1) /*HWND_BOTTOM*/, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
             ApplyGlass();
         };
-
-        Action minute = () => refresh?.Invoke(), power = () => { if (cfg.Type == "Battery") refresh?.Invoke(); };
-        App.MinuteTick += minute;
-        App.PowerChanged += power;
-        Closed += (_, _) => { App.MinuteTick -= minute; App.PowerChanged -= power; };
 
         if (animate)
         {
@@ -203,20 +197,77 @@ internal sealed class WidgetWindow : Window
 
     [StructLayout(LayoutKind.Sequential)]
     struct WINDOWPOS { public IntPtr hwnd, hwndInsertAfter; public int x, y, cx, cy; public uint flags; }
+}
 
-    static T? FindParent<T>(DependencyObject d) where T : DependencyObject
+/// <summary>
+/// Bir widget'ın içeriği. Masaüstü widget penceresinde ve Bildirim Merkezi'nde aynı şekilde kullanılır.
+/// Kendi zamanlayıcısı yoktur: dakika olayıyla (saat, takvim, hava, sistem) ve güç bildirimiyle (pil) güncellenir.
+/// <paramref name="live"/> açıksa (Bildirim Merkezi) Sistem widget'ı sadece görünürken 2 sn'de bir tazelenir.
+/// </summary>
+internal sealed class WidgetView : Grid
+{
+    public WidgetConfig Config { get; }
+    readonly bool live;
+    Action? refresh;
+    Func<IEnumerable<MenuItem>>? menuItems;
+    bool subscribed;
+
+    public WidgetView(WidgetConfig cfg, bool live)
+    {
+        Config = cfg;
+        this.live = live;
+        Children.Add(BuildContent());
+
+        Action minute = () => refresh?.Invoke();
+        Action power = () => { if (cfg.Type == "Battery") refresh?.Invoke(); };
+        Loaded += (_, _) =>
+        {
+            if (subscribed) return;
+            subscribed = true;
+            App.MinuteTick += minute;
+            App.PowerChanged += power;
+        };
+        Unloaded += (_, _) =>
+        {
+            if (!subscribed) return;
+            subscribed = false;
+            App.MinuteTick -= minute;
+            App.PowerChanged -= power;
+        };
+    }
+
+    /// <summary>Widget'a özel sağ tık komutları (ör. hava durumunda şehir değiştirme).</summary>
+    public IEnumerable<MenuItem> MenuItems() => menuItems?.Invoke() ?? Enumerable.Empty<MenuItem>();
+
+    IntPtr WindowHandle() => Window.GetWindow(this) is { } w ? new WindowInteropHelper(w).Handle : IntPtr.Zero;
+
+    internal static T? FindParent<T>(DependencyObject d) where T : DependencyObject
     {
         while (d != null && d is not T) d = d is Visual || d is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
         return d as T;
     }
 
     // ---------------------------------------------------------------- İçerikler
+    UIElement MusicContent()
+    {
+        var v = new NowPlayingView(Config);
+        menuItems = () =>
+        {
+            var lyrics = new MenuItem { Header = "Sözleri Göster", IsCheckable = true, IsChecked = Config.ShowLyrics };
+            lyrics.Click += (_, _) => v.SetLyricsEnabled(lyrics.IsChecked);
+            return new[] { lyrics };
+        };
+        return v;
+    }
+
     UIElement BuildContent() => Config.Type switch
     {
         "Calendar" => CalendarContent(),
         "Battery" => BatteryContent(),
         "Notes" => NotesContent(),
-        "Music" => new NowPlayingView(Config),
+        "Music" => MusicContent(),
+        "Weather" => WeatherContent(),
+        "System" => SystemContent(),
         _ => ClockContent(),
     };
 
@@ -421,8 +472,218 @@ internal sealed class WidgetWindow : Window
         var save = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         save.Tick += (_, _) => { save.Stop(); Config.Text = box.Text; App.Config.Save(); };
         box.TextChanged += (_, _) => { save.Stop(); save.Start(); };
-        box.GotKeyboardFocus += (_, _) => ForceForeground(hwnd);
+        box.GotKeyboardFocus += (_, _) => ForceForeground(WindowHandle());
         dock.Children.Add(box);
         return dock;
+    }
+
+    // ---------------------------------------------------------------- Hava durumu
+    UIElement WeatherContent()
+    {
+        var grid = new Grid { Margin = new Thickness(16, 13, 14, 13) };
+        var info = new StackPanel();
+        var place = Text("", 13, FontWeights.SemiBold);
+        place.TextTrimming = TextTrimming.CharacterEllipsis;
+        var temp = Text("", 40, FontWeights.Light);
+        temp.Margin = new Thickness(-1, -4, 0, 0);
+        info.Children.Add(place);
+        info.Children.Add(temp);
+        grid.Children.Add(info);
+
+        var bottom = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom };
+        var symbol = new TextBlock { FontFamily = new FontFamily("Segoe UI Symbol"), FontSize = 19, Margin = new Thickness(0, 0, 0, 2) };
+        var cond = Text("", 12, FontWeights.SemiBold);
+        cond.TextTrimming = TextTrimming.CharacterEllipsis;
+        var range = Text("", 12, null, "PanelSub");
+        bottom.Children.Add(symbol);
+        bottom.Children.Add(cond);
+        bottom.Children.Add(range);
+        grid.Children.Add(bottom);
+
+        // Şehir girişi: şehir seçilmemişse ya da "Şehri Değiştir" seçilince görünür
+        var editor = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        var hint = Text("Şehir yazıp Enter'a basın", 12, FontWeights.SemiBold, "PanelSub");
+        hint.TextWrapping = TextWrapping.Wrap;
+        var box = new TextBox
+        {
+            FontSize = 14, Margin = new Thickness(0, 8, 0, 0), Padding = new Thickness(6, 4, 6, 4), BorderThickness = new Thickness(0),
+        };
+        box.SetResourceReference(Control.BackgroundProperty, "Subtle");
+        box.SetResourceReference(Control.ForegroundProperty, "PanelFg");
+        box.SetResourceReference(TextBoxBase.CaretBrushProperty, "PanelFg");
+        var error = Text("", 11, null, "PanelSub");
+        error.TextWrapping = TextWrapping.Wrap;
+        error.Margin = new Thickness(0, 6, 0, 0);
+        editor.Children.Add(hint);
+        editor.Children.Add(box);
+        editor.Children.Add(error);
+        grid.Children.Add(editor);
+
+        void ShowEditor(bool on)
+        {
+            editor.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            info.Visibility = bottom.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+            if (on)
+            {
+                box.Text = App.Config.WeatherPlace ?? "";
+                error.Text = "";
+                Dispatcher.BeginInvoke(() => { ForceForeground(WindowHandle()); box.Focus(); Keyboard.Focus(box); box.SelectAll(); });
+            }
+        }
+        box.GotKeyboardFocus += (_, _) => ForceForeground(WindowHandle());
+        box.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Escape && App.Config.WeatherLat != null) { ShowEditor(false); e.Handled = true; return; }
+            if (e.Key != Key.Enter || box.Text.Trim().Length == 0) return;
+            e.Handled = true;
+            error.Text = "Aranıyor…";
+            var problem = await WeatherService.SetCityAsync(box.Text.Trim());
+            if (problem != null) error.Text = problem;
+            else ShowEditor(false);
+        };
+        menuItems = () =>
+        {
+            var change = new MenuItem { Header = "Şehri Değiştir…" };
+            change.Click += (_, _) => ShowEditor(true);
+            var update = new MenuItem { Header = "Şimdi Güncelle" };
+            update.Click += (_, _) => WeatherService.Refresh(force: true);
+            return new[] { change, update };
+        };
+
+        void Show()
+        {
+            if (App.Config.WeatherLat == null) { if (editor.Visibility != Visibility.Visible) ShowEditor(true); return; }
+            place.Text = App.Config.WeatherPlace ?? "";
+            if (WeatherService.Current is not { } w)
+            {
+                temp.Text = "—";
+                cond.Text = WeatherService.LastError ?? "Yükleniyor…";
+                symbol.Text = ""; range.Text = "";
+                return;
+            }
+            var (sym, text, color) = WeatherService.Describe(w.Code, w.IsDay);
+            temp.Text = $"{Math.Round(w.Temp):0}°";
+            symbol.Text = sym;
+            symbol.Foreground = new SolidColorBrush(color);
+            cond.Text = text;
+            range.Text = $"Y:{Math.Round(w.Max):0}°  D:{Math.Round(w.Min):0}°";
+        }
+        Action updated = () => Dispatcher.BeginInvoke(Show);
+        Loaded += (_, _) => { WeatherService.Updated -= updated; WeatherService.Updated += updated; Show(); WeatherService.Refresh(); };
+        Unloaded += (_, _) => WeatherService.Updated -= updated;
+        refresh = () => WeatherService.Refresh(); // dakikada bir: veri 30 dk'dan eskiyse yeniden indirilir
+        return grid;
+    }
+
+    // ---------------------------------------------------------------- Sistem (CPU / RAM / Disk)
+    UIElement SystemContent()
+    {
+        var panel = new StackPanel { Margin = new Thickness(16, 13, 16, 12) };
+        var title = Text("Sistem", 13, FontWeights.Bold);
+        title.Margin = new Thickness(0, 0, 0, 6);
+        panel.Children.Add(title);
+
+        (TextBlock Value, Border Fill, Grid Track) Row(string label, Color color)
+        {
+            var head = new Grid { Margin = new Thickness(0, 4, 0, 3) };
+            head.Children.Add(Text(label, 11.5, FontWeights.SemiBold, "PanelSub"));
+            var value = Text("—", 11.5, FontWeights.SemiBold);
+            value.HorizontalAlignment = HorizontalAlignment.Right;
+            head.Children.Add(value);
+            var track = new Grid { Height = 6 };
+            var bg = new Border { CornerRadius = new CornerRadius(3) };
+            bg.SetResourceReference(Border.BackgroundProperty, "Subtle");
+            var fill = new Border { CornerRadius = new CornerRadius(3), HorizontalAlignment = HorizontalAlignment.Left, Width = 0, Background = new SolidColorBrush(color) };
+            track.Children.Add(bg);
+            track.Children.Add(fill);
+            panel.Children.Add(head);
+            panel.Children.Add(track);
+            return (value, fill, track);
+        }
+        var cpu = Row("CPU", Color.FromRgb(0x0A, 0x84, 0xFF));
+        var ram = Row("Bellek", Color.FromRgb(0x30, 0xD1, 0x58));
+        var disk = Row("Disk", Color.FromRgb(0xFF, 0x9F, 0x0A));
+
+        void Set((TextBlock Value, Border Fill, Grid Track) row, double? frac, string text)
+        {
+            row.Value.Text = text;
+            double f = Math.Clamp(frac ?? 0, 0, 1);
+            double w = row.Track.ActualWidth * f;
+            row.Fill.BeginAnimation(WidthProperty, new DoubleAnimation(w, TimeSpan.FromMilliseconds(400)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            if (f > 0.9) row.Fill.Background = new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A));
+        }
+
+        // CPU: iki ölçüm arasındaki ortalama (masaüstünde son 1 dakika, Bildirim Merkezi'nde son 2 sn)
+        var sampler = new SystemStats.CpuSampler();
+        refresh = () =>
+        {
+            if (!IsLoaded) return;
+            var c = sampler.Next();
+            Set(cpu, c, c is { } cv ? $"%{Math.Round(cv * 100):0}" : "—");
+            if (SystemStats.Memory() is { } m)
+                Set(ram, m.Used / (double)m.Total, $"{m.Used / 1073741824.0:0.0} / {m.Total / 1073741824.0:0} GB");
+            if (SystemStats.SystemDisk() is { } d)
+                Set(disk, d.Used / (double)d.Total, $"{d.Free / 1073741824.0:0} GB boş");
+        };
+        Loaded += (_, _) => Dispatcher.BeginInvoke(refresh, DispatcherPriority.Background);
+
+        if (live)
+        {
+            var timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(2) };
+            timer.Tick += (_, _) => refresh?.Invoke();
+            IsVisibleChanged += (_, e) =>
+            {
+                if ((bool)e.NewValue) { sampler.Next(); timer.Start(); Dispatcher.BeginInvoke(refresh, DispatcherPriority.Background); }
+                else timer.Stop();
+            };
+        }
+        return panel;
+    }
+}
+
+/// <summary>Sistem kaynakları: sadece widget sorduğunda okunur (arka planda ölçüm yok).</summary>
+internal static class SystemStats
+{
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MEMORYSTATUSEX
+    {
+        public uint dwLength, dwMemoryLoad;
+        public ulong ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual, ullAvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
+
+    /// <summary>Son çağrıdan bu yana ortalama CPU kullanımı (0–1). İlk çağrıda null.</summary>
+    public sealed class CpuSampler
+    {
+        long idle, total;
+        public double? Next()
+        {
+            if (!GetSystemTimes(out var i, out var k, out var u)) return null;
+            long t = k + u; // çekirdek süresi boşta süreyi de içerir
+            double? r = null;
+            if (total > 0 && t > total) r = 1 - (i - idle) / (double)(t - total);
+            idle = i; total = t;
+            return r is { } v ? Math.Clamp(v, 0, 1) : null;
+        }
+    }
+
+    public static (ulong Used, ulong Total)? Memory()
+    {
+        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        if (!GlobalMemoryStatusEx(ref m) || m.ullTotalPhys == 0) return null;
+        return (m.ullTotalPhys - m.ullAvailPhys, m.ullTotalPhys);
+    }
+
+    public static (long Used, long Free, long Total)? SystemDisk()
+    {
+        try
+        {
+            var d = new DriveInfo(System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\");
+            if (!d.IsReady || d.TotalSize == 0) return null;
+            return (d.TotalSize - d.AvailableFreeSpace, d.AvailableFreeSpace, d.TotalSize);
+        }
+        catch { return null; }
     }
 }

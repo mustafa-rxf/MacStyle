@@ -605,7 +605,7 @@ internal sealed class NowPlayingView : Grid
         bool changed = on != compact;
         compact = on;
         lyricsArea.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
-        if (Window.GetWindow(this) is not Window w) return;
+        if (Window.GetWindow(this) is not WidgetWindow w) return; // Bildirim Merkezi'ndeyken pencereyi boyutlandırma
         double h = on ? CompactHeight : FullHeight;
         if (!animate || !changed || !w.IsLoaded) { w.BeginAnimation(Window.HeightProperty, null); w.Height = h; return; }
         w.BeginAnimation(Window.HeightProperty, new DoubleAnimation(h, TimeSpan.FromMilliseconds(280))

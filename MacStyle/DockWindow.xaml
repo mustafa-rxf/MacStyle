@@ -57,6 +57,7 @@
         <Border CornerRadius="20" BorderThickness="1.2" BorderBrush="{StaticResource GlassEdge}"
                 IsHitTestVisible="False"/>
         <StackPanel x:Name="DockContent" Orientation="Horizontal" Margin="11,0" HorizontalAlignment="Center">
+            <ContentControl x:Name="LaunchpadHost" ContentTemplate="{StaticResource DockItemTemplate}" Focusable="False"/>
             <ItemsControl x:Name="Apps" ItemTemplate="{StaticResource DockItemTemplate}" Focusable="False">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
@@ -75,6 +76,7 @@
                 </ItemsControl.ItemsPanel>
             </ItemsControl>
             <Rectangle Width="1" Height="{DynamicResource SeparatorHeight}" Fill="#59FFFFFF" Margin="5,0,5,4" VerticalAlignment="Center"/>
+            <ContentControl x:Name="DownloadsHost" ContentTemplate="{StaticResource DockItemTemplate}" Focusable="False"/>
             <ContentControl x:Name="TrashHost" ContentTemplate="{StaticResource DockItemTemplate}" Focusable="False"/>
         </StackPanel>
     </Grid>

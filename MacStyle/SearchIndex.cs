@@ -36,6 +36,12 @@ internal static class SearchIndex
 
     public static Task EnsureLoaded() => loading ??= Task.Run(Load);
 
+    /// <summary>Taranan uygulamalar (Launchpad için). Liste her taramada yenisiyle değiştirilir, değiştirilmez.</summary>
+    public static IReadOnlyList<SearchEntry> Apps => apps;
+
+    /// <summary>Uygulamanın aramaya uygunluk puanı (0 = eşleşmiyor).</summary>
+    public static int Match(string query, SearchEntry e) => Score(Normalize(query.Trim()), e.Norm);
+
     /// <summary>Yeni kurulan uygulamalar görünsün diye arama her açıldığında arka planda tazelenir.</summary>
     public static void RefreshInBackground()
     {

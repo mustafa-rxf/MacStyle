@@ -23,6 +23,10 @@ public sealed class DockItem : INotifyPropertyChanged
     public string? IconFile { get; set; }
     public bool IsPinned { get; set; }
     public bool IsTrash { get; init; }
+    /// <summary>Dock'un başındaki Launchpad düğmesi (uygulama değil).</summary>
+    public bool IsLaunchpad { get; init; }
+    /// <summary>Çöp kutusunun yanındaki İndirilenler yığını.</summary>
+    public bool IsDownloads { get; init; }
     public List<IntPtr> Windows { get; } = new();
 
     public event PropertyChangedEventHandler? PropertyChanged;
