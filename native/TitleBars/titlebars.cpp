@@ -39,15 +39,17 @@ namespace {
 HINSTANCE g_inst;
 bool g_allowed;                 // bu süreçte çalışabilir mi
 bool g_explorer;                // explorer.exe: sadece Dosya Gezgini pencerelerine dokun
+float g_coverDip = 138;         // Chromium/Electron: uygulamanın kendi düğmelerinin genişliği (3 × 46 DIP)
 UINT g_msgAttach, g_msgDetach;  // MacStyle'ın tüm pencerelere gönderdiği mesajlar
 const UINT_PTR SubclassId = 0x4D435442; // 'MCTB'
 // Sürüm numaralı: aynı uygulamada eski sürüm DLL hâlâ yüklüyse (farklı yapı) onun pencerelerine dokunulmaz
-const wchar_t PropBar[] = L"MacStyle.TitleBar.2";
-const wchar_t* const OldProps[] = {L"MacStyle.TitleBar"};
+const wchar_t PropBar[] = L"MacStyle.TitleBar.3";
+const wchar_t* const OldProps[] = {L"MacStyle.TitleBar", L"MacStyle.TitleBar.2"};
 const wchar_t PropSkip[] = L"MacStyle.TitleBar.Skip";
 const wchar_t AliveEvent[] = L"Local\\MacStyle.TitleBars.Alive";
 const wchar_t LightsClass[] = L"MacStyle.TitleBars.Lights";
 const wchar_t TitleClass[] = L"MacStyle.TitleBars.Title";
+const wchar_t PatchClass[] = L"MacStyle.TitleBars.Patch";
 const float ExtraHeight = 7;    // Mac başlık çubuğu Windows'unkinden biraz yüksek (DIP)
 
 ULONG_PTR g_gdiplus;
@@ -69,6 +71,12 @@ struct Bar
     bool rounded = false;       // Windows 10: pencereye yuvarlak köşeli bölge verildi
     bool covered = false;       // başlığı uygulama kendisi çiziyor (Win10 Dosya Gezgini): standart yükseklikte bant örtülür
     int regionW = 0, regionH = 0;
+    // Kendi başlığını çizen Chromium/Electron uygulaması (Chrome, Edge, VS Code, Discord...):
+    // uygulamanın üst satırının solunda Mac düğmeleri, sağdaki kendi düğmelerinin üstünde aynı renkte şerit
+    bool custom = false;
+    HWND left = nullptr, right = nullptr;
+    COLORREF barColor = RGB(240, 240, 240);
+    bool barDark = false;
 };
 
 // Windows 11 köşeleri kendisi yuvarlatır; Windows 10'da biz yuvarlatırız
@@ -125,9 +133,7 @@ bool IsExcludedProcess()
         L"MacStyle.exe", L"MacStyleTitleBars32.exe", L"dwm.exe", L"csrss.exe", L"winlogon.exe", L"LogonUI.exe",
         L"ShellExperienceHost.exe", L"StartMenuExperienceHost.exe", L"SearchHost.exe", L"SearchApp.exe",
         L"TextInputHost.exe", L"ApplicationFrameHost.exe", L"SystemSettings.exe", L"LockApp.exe",
-        L"chrome.exe", L"msedge.exe", L"msedgewebview2.exe", L"firefox.exe", L"opera.exe", L"brave.exe",
-        L"vivaldi.exe", L"Discord.exe", L"Spotify.exe", L"Teams.exe", L"ms-teams.exe",
-        L"slack.exe", L"WhatsApp.exe", L"Telegram.exe", L"steam.exe", L"steamwebhelper.exe",
+        L"msedgewebview2.exe", L"firefox.exe", L"WhatsApp.exe", L"Telegram.exe", L"steam.exe", L"steamwebhelper.exe",
         L"EpicGamesLauncher.exe", L"RiotClientServices.exe", L"RiotClientUx.exe", L"LeagueClient.exe",
         L"LeagueClientUx.exe", L"vgc.exe", L"vgtray.exe", L"EADesktop.exe", L"Battle.net.exe",
         L"FACEIT.exe", L"faceitclient.exe", L"WINWORD.EXE", L"EXCEL.EXE", L"POWERPNT.EXE",
@@ -153,6 +159,16 @@ bool Measure(Bar* b)
     HWND h = b->target;
     UINT dpi = GetDpiForWindow(h);
     b->scale = (dpi ? dpi : 96) / 96.0f;
+    if (b->custom)
+    {
+        // Chromium/Electron'da istemci alanı = pencerenin görünen kısmı (DWM sınırları bazen görünmez kenarı da içerir)
+        RECT cr;
+        GetClientRect(h, &cr);
+        POINT c{0, 0};
+        if (!ClientToScreen(h, &c)) return false;
+        b->frame = RECT{c.x, c.y, c.x + cr.right, c.y + cr.bottom};
+        return b->caption > 0;
+    }
     if (b->rounded)
     {
         // Bölge verilince DWM çerçeve sınırlarını artık doğru vermez: kenar payından hesapla
@@ -301,7 +317,7 @@ void RenderLights(Bar* b)
     if (!b->lights) return;
     int w = LightsWidth(b), h = b->caption;
     float s = b->scale, d = Diameter * s;
-    bool dark = IsDarkCaption(b->target);
+    bool dark = b->custom ? b->barDark : IsDarkCaption(b->target);
     Present(b->lights, b->frame.left, b->frame.top, w, h, [&](Graphics& g)
     {
         // macOS renkleri: kapat, küçült, büyüt
@@ -415,8 +431,143 @@ void RenderTitle(Bar* b)
     SetWindowPos(b->title, b->lights, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
+// ---------------------------------------------------------------- Kendi başlığını çizen uygulamalar
+
+// Ekrandan dikey bir piksel sütunu okur (BitBlt ile tek seferde; GetPixel'den çok hızlı)
+bool ReadColumn(int x, int y, int n, COLORREF* out)
+{
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = 1;
+    bi.bmiHeader.biHeight = -n;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool ok = false;
+    if (mem && dib)
+    {
+        HGDIOBJ old = SelectObject(mem, dib);
+        ok = BitBlt(mem, 0, 0, 1, n, screen, x, y, SRCCOPY) != FALSE;
+        SelectObject(mem, old);
+        if (ok)
+            for (int i = 0; i < n; ++i)
+            {
+                DWORD p = static_cast<DWORD*>(bits)[i];
+                out[i] = RGB((p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF);
+            }
+    }
+    if (dib) DeleteObject(dib);
+    if (mem) DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    return ok;
+}
+
+int ColorDiff(COLORREF a, COLORREF b)
+{
+    return abs(GetRValue(a) - GetRValue(b)) + abs(GetGValue(a) - GetGValue(b)) + abs(GetBValue(a) - GetBValue(b));
+}
+
+// Uygulamanın üst satırının rengini ve yüksekliğini ekrandan okur: kendi düğmelerinin hemen solundaki boş
+// şeritte aşağı doğru ilk renk değişimi (Chrome'da araç çubuğu, VS Code'da düzenleyici) satırın sonudur.
+void SampleBar(Bar* b)
+{
+    if (GetForegroundWindow() != b->target) return; // başka pencere üstteyse onun rengi okunurdu
+    float s = b->scale;
+    int x = b->frame.right - (int)((g_coverDip + 8) * s);
+    if (x <= b->frame.left + 10) return;
+    const int n = std::min(160, (int)(90 * s));
+    COLORREF col[160];
+    if (!ReadColumn(x, b->frame.top, n, col)) return;
+    COLORREF base = col[(int)(3 * s)];
+    int edge = 0;
+    for (int i = (int)(18 * s); i + 1 < n; ++i)
+        if (ColorDiff(col[i], base) > 24 && ColorDiff(col[i + 1], base) > 24) { edge = i; break; }
+    int def = (int)((IsZoomed(b->target) ? 34 : 41) * s); // Chrome'un sekme satırı (yaklaşık)
+    b->caption = edge >= (int)(22 * s) && edge <= (int)(70 * s) ? edge : (b->caption > 0 ? b->caption : def);
+    b->barColor = base;
+    b->barDark = (GetRValue(base) * 299 + GetGValue(base) * 587 + GetBValue(base) * 114) / 1000 < 128;
+}
+
+// Sol (ışıkların zemini) ve sağ (uygulamanın kendi düğmelerini örten) şeritler: satırın rengiyle düz
+void RenderPatches(Bar* b)
+{
+    if (!b->left || !b->right) return;
+    float s = b->scale, r = IsZoomed(b->target) || !IsWindows11() ? 0.0f : 8 * s;
+    int h = b->caption, lw = LightsWidth(b), rw = (int)(g_coverDip * s) + 2;
+    Color c(255, GetRValue(b->barColor), GetGValue(b->barColor), GetBValue(b->barColor));
+    auto paint = [&](bool leftSide, int w)
+    {
+        return [&, leftSide, w](Graphics& g)
+        {
+            SolidBrush br(c);
+            GraphicsPath path;
+            if (r > 0)
+            {
+                if (leftSide)
+                {
+                    path.AddArc(0.0f, 0.0f, 2 * r, 2 * r, 180, 90);
+                    path.AddLine(r, 0.0f, (REAL)w, 0.0f);
+                    path.AddLine((REAL)w, 0.0f, (REAL)w, (REAL)h);
+                    path.AddLine((REAL)w, (REAL)h, 0.0f, (REAL)h);
+                }
+                else
+                {
+                    path.AddLine(0.0f, 0.0f, w - r, 0.0f);
+                    path.AddArc(w - 2 * r, 0.0f, 2 * r, 2 * r, 270, 90);
+                    path.AddLine((REAL)w, r, (REAL)w, (REAL)h);
+                    path.AddLine((REAL)w, (REAL)h, 0.0f, (REAL)h);
+                }
+                path.CloseFigure();
+            }
+            else path.AddRectangle(RectF(0, 0, (REAL)w, (REAL)h));
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            g.FillPath(&br, &path);
+        };
+    };
+    Present(b->left, b->frame.left, b->frame.top, lw, h, paint(true, lw));
+    Present(b->right, b->frame.right - rw, b->frame.top, rw, h, paint(false, rw));
+    ShowWindow(b->left, SW_SHOWNOACTIVATE);
+    ShowWindow(b->right, SW_SHOWNOACTIVATE);
+    // Işıklar şeritlerin üstünde
+    SetWindowPos(b->left, b->lights, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    SetWindowPos(b->right, b->lights, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+// Tam ekran (F11, video): pencere ekranın tamamını kaplıyor
+bool IsFullscreen(HWND h)
+{
+    RECT wr;
+    GetWindowRect(h, &wr);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+    return wr.left <= mi.rcMonitor.left && wr.top <= mi.rcMonitor.top && wr.right >= mi.rcMonitor.right && wr.bottom >= mi.rcMonitor.bottom;
+}
+
+const UINT_PTR SampleTimer = 0x4D43; // pencere etkinleşince/boyut değişince satır rengi biraz sonra (uygulama çizdikten sonra) okunur
+
+void PlaceCustom(Bar* b, bool resample)
+{
+    HWND h = b->target;
+    if (!IsWindowVisible(h) || IsIconic(h) || IsFullscreen(h) || !Measure(b))
+    {
+        ShowWindow(b->lights, SW_HIDE);
+        ShowWindow(b->left, SW_HIDE);
+        ShowWindow(b->right, SW_HIDE);
+        return;
+    }
+    if (resample) SetTimer(h, SampleTimer, 150, nullptr);
+    RenderLights(b);
+    ShowWindow(b->lights, SW_SHOWNOACTIVATE);
+    RenderPatches(b);
+}
+
 void Place(Bar* b, bool redraw = false)
 {
+    if (b->custom) { PlaceCustom(b, redraw); return; }
     HWND h = b->target;
     if (IsWindowVisible(h) && !IsIconic(h)) UpdateRegion(b);
     bool show = IsWindowVisible(h) && !IsIconic(h) && Measure(b) && b->caption >= ExpectedCaption(h) * 0.6;
@@ -499,6 +650,31 @@ LRESULT CALLBACK LightsProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(w, msg, wp, lp);
 }
 
+LRESULT CALLBACK RightPatchProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+    HWND owner = GetWindow(w, GW_OWNER);
+    switch (msg)
+    {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN:
+        // Mac'te burası boş başlık: sürükleyince pencere taşınır (gizlenen düğmelere tıklanmaz)
+        if (owner)
+        {
+            SetForegroundWindow(owner);
+            ReleaseCapture();
+            PostMessageW(owner, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+        }
+        return 0;
+    case WM_LBUTTONDBLCLK:
+        if (owner) PostMessageW(owner, WM_SYSCOMMAND, IsZoomed(owner) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        return 0;
+    case WM_RBUTTONUP:
+        return 0;
+    }
+    return DefWindowProcW(w, msg, wp, lp);
+}
+
 void RegisterClasses()
 {
     if (g_classes) return;
@@ -511,6 +687,10 @@ void RegisterClasses()
     RegisterClassExW(&wc);
     wc.lpfnWndProc = DefWindowProcW;
     wc.lpszClassName = TitleClass;
+    RegisterClassExW(&wc);
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = RightPatchProc;
+    wc.lpszClassName = PatchClass;
     RegisterClassExW(&wc);
     g_classes = true;
 }
@@ -545,7 +725,7 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
     {
         LRESULT r = DefSubclassProc(h, msg, wp, lp);
         // Menüsüz pencerede başlık çubuğunu biraz uzat (istemci alanı aşağı kayar)
-        if (wp && !GetMenu(h) && !b->covered)
+        if (wp && !GetMenu(h) && !b->covered && !b->custom)
         {
             UINT dpi = GetDpiForWindow(h);
             reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0].top += (LONG)(ExtraHeight * (dpi ? dpi : 96) / 96.0f);
@@ -559,7 +739,7 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
         if (r == HTCLIENT || r == HTNOWHERE || r == HTBORDER || r == HTERROR)
         {
             POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
-            if (!GetMenu(h) && !b->covered && p.y >= b->frame.top && p.y < b->frame.top + b->caption && p.x >= b->frame.left && p.x < b->frame.right)
+            if (!GetMenu(h) && !b->covered && !b->custom && p.y >= b->frame.top && p.y < b->frame.top + b->caption && p.x >= b->frame.left && p.x < b->frame.right)
                 return HTCAPTION;
         }
         return r;
@@ -570,17 +750,34 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
     case WM_SHOWWINDOW:
     {
         LRESULT r = DefSubclassProc(h, msg, wp, lp);
-        if (msg == WM_SHOWWINDOW && !wp) { ShowWindow(b->lights, SW_HIDE); ShowWindow(b->title, SW_HIDE); }
-        else Place(b);
+        if (msg == WM_SHOWWINDOW && !wp)
+        {
+            ShowWindow(b->lights, SW_HIDE);
+            if (b->title) ShowWindow(b->title, SW_HIDE);
+            if (b->left) { ShowWindow(b->left, SW_HIDE); ShowWindow(b->right, SW_HIDE); }
+        }
+        else Place(b, b->custom && (msg == WM_SIZE || msg == WM_DPICHANGED));
         return r;
     }
     case WM_NCACTIVATE:
     {
         b->active = wp != FALSE;
         LRESULT r = DefSubclassProc(h, msg, wp, lp);
-        if (IsWindowVisible(b->lights)) { RenderLights(b); RenderTitle(b); }
+        if (b->custom) { if (IsWindowVisible(b->lights)) { RenderLights(b); if (b->active) SetTimer(h, SampleTimer, 150, nullptr); } }
+        else if (IsWindowVisible(b->lights)) { RenderLights(b); RenderTitle(b); }
         return r;
     }
+    case WM_TIMER:
+        if (wp == SampleTimer && b->custom)
+        {
+            KillTimer(h, SampleTimer);
+            COLORREF before = b->barColor;
+            int beforeH = b->caption;
+            SampleBar(b);
+            if (before != b->barColor || beforeH != b->caption) PlaceCustom(b, false);
+            return 0;
+        }
+        break;
     case WM_ACTIVATE:
         // MacStyle kapandı ya da çöktü: eski haline dön
         if (LOWORD(wp) != WA_INACTIVE && !MacStyleAlive()) PostMessageW(h, g_msgDetach, 0, 0);
@@ -596,7 +793,7 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
         LRESULT r = DefSubclassProc(h, msg, wp, lp);
         // Uygulama düğmeleri geri getirdiyse yeniden gizle (stil değişince bir kez daha gelir ama bitsiz)
         auto* ss = reinterpret_cast<STYLESTRUCT*>(lp);
-        if (wp == (WPARAM)GWL_STYLE && (ss->styleNew & WS_SYSMENU))
+        if (!b->custom && wp == (WPARAM)GWL_STYLE && (ss->styleNew & WS_SYSMENU))
         {
             b->removedStyle |= WS_SYSMENU;
             SetWindowLongPtrW(h, GWL_STYLE, ss->styleNew & ~WS_SYSMENU);
@@ -616,6 +813,55 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
     return DefSubclassProc(h, msg, wp, lp);
 }
 
+// Chromium/Electron ana penceresi: başlığı kendisi çiziyor (istemci alanı pencerenin tepesinden başlıyor)
+bool TryAttachCustom(HWND h, LONG_PTR style, LONG_PTR ex)
+{
+    if ((style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_THICKFRAME) || !(style & WS_MAXIMIZEBOX) ||
+        (ex & WS_EX_TOOLWINDOW))
+        return false;
+    if (!IsWindowVisible(h) || IsIconic(h)) return true; // sonra tekrar denenecek
+    RECT wr;
+    GetWindowRect(h, &wr);
+    if (wr.right - wr.left < 300 || wr.bottom - wr.top < 200) return false;
+    POINT c{0, 0};
+    ClientToScreen(h, &c);
+    RECT fr;
+    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &fr, sizeof(fr)))) fr = wr;
+    if (c.y - fr.top > ExpectedCaption(h) * 0.6) return false; // Windows başlığı var: normal yol
+    if (!MacStyleAlive()) return true;
+
+    if (!g_gdiplus)
+    {
+        GdiplusStartupInput in;
+        if (GdiplusStartup(&g_gdiplus, &in, nullptr) != Ok) { g_gdiplus = 0; return true; }
+    }
+    RegisterClasses();
+    auto* b = new Bar();
+    b->target = h;
+    b->custom = true;
+    b->active = GetForegroundWindow() == h;
+    Measure(b);
+    b->caption = (int)((IsZoomed(h) ? 34 : 41) * b->scale);
+    DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    b->left = CreateWindowExW(exStyle | WS_EX_TRANSPARENT, TitleClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
+    b->right = CreateWindowExW(exStyle, PatchClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
+    b->lights = CreateWindowExW(exStyle, LightsClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
+    if (!b->left || !b->right || !b->lights || !SetWindowSubclass(h, TargetProc, SubclassId, reinterpret_cast<DWORD_PTR>(b)))
+    {
+        if (b->left) DestroyWindow(b->left);
+        if (b->right) DestroyWindow(b->right);
+        if (b->lights) DestroyWindow(b->lights);
+        delete b;
+        SetPropW(h, PropSkip, (HANDLE)1);
+        return true;
+    }
+    SetWindowLongPtrW(b->lights, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(b));
+    SetPropW(h, PropBar, b);
+    SampleBar(b);
+    PlaceCustom(b, true);
+    return true;
+}
+
 void Attach(HWND h)
 {
     if (GetPropW(h, PropBar) || GetPropW(h, PropSkip)) return;
@@ -625,6 +871,7 @@ void Attach(HWND h)
     LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
     wchar_t cls[64] = {};
     GetClassNameW(h, cls, 64);
+    if (!wcsncmp(cls, L"Chrome_WidgetWin", 16) && TryAttachCustom(h, style, ex)) return;
     bool unsuitable =
         (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION || !(style & WS_SYSMENU) ||
         (ex & (WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) ||
@@ -690,6 +937,10 @@ void Detach(Bar* b)
     RemovePropW(h, PropBar);
     if (b->lights) DestroyWindow(b->lights);
     if (b->title) DestroyWindow(b->title);
+    if (b->left) DestroyWindow(b->left);
+    if (b->right) DestroyWindow(b->right);
+    KillTimer(h, SampleTimer);
+    if (b->custom) { delete b; return; } // uygulamanın stiline/temasına hiç dokunulmadı
     if (b->rounded) SetWindowRgn(h, nullptr, TRUE);
     if (b->removedStyle) SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | b->removedStyle);
     WTA_OPTIONS opt{0, WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON};
@@ -801,6 +1052,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
     // MacStyle kancayı kurmak için DLL'i kendisi de yükler: orada yüklenmeli ama çalışmamalı
     if (_wcsicmp(exe, L"MacStyle.exe") == 0 || _wcsicmp(exe, L"MacStyleTitleBars32.exe") == 0) { g_allowed = false; return TRUE; }
     g_explorer = _wcsicmp(exe, L"explorer.exe") == 0;
+    if (_wcsicmp(exe, L"Discord.exe") == 0) g_coverDip = 96; // Discord'un düğmeleri daha dar
 
     // Oyun, anti-cheat, tarayıcı...: bu sürece hiç yüklenme
     if (IsExcludedProcess()) return FALSE;
