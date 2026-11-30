@@ -131,6 +131,7 @@ public partial class MenuBarWindow : Window
         if (msg == 0x001A /*WM_SETTINGCHANGE*/ && (int)wParam == 0x0014 /*SPI_SETDESKWALLPAPER*/)
         {
             Widgets.RefreshWallpaper();
+            DockWindow.Instance?.OnWallpaperChanged();
             LockScreenStyle.OnWallpaperChanged();
         }
 
@@ -305,6 +306,7 @@ public partial class MenuBarWindow : Window
             () => PopupPanel.Prepare(ref calendar, () => new CalendarWindow()),
             () => PopupPanel.Prepare(ref search, () => new SearchWindow()),
             () => PopupPanel.Prepare(ref notificationCenter, () => new NotificationCenterWindow()),
+            LaunchpadWindow.Prewarm, // ızgara + simgeler arka planda hazırlanır
         };
         int i = 0;
         void Next()

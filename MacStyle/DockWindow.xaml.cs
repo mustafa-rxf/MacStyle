@@ -45,9 +45,12 @@ public partial class DockWindow : Window
     bool fullscreen;
     int xPx, yShownPx, yHiddenPx;
 
+    public static DockWindow? Instance { get; private set; }
+
     public DockWindow()
     {
         InitializeComponent();
+        Instance = this;
         Apps.ItemsSource = items;
         Extras.ItemsSource = extras;
         trash = new DockItem { Name = "Çöp Kutusu", IsTrash = true, Launch = "shell:RecycleBinFolder" };
@@ -426,6 +429,31 @@ public partial class DockWindow : Window
         ApplyBackdrop();
     }
 
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
+    DispatcherTimer? wallpaperTimer;
+
+    /// <summary>
+    /// Duvar kağıdı değişti: Dock'un camı eski duvar kağıdının görüntüsüyle kalmasın. Windows'un geçiş
+    /// animasyonu bitince Dock bir anlığına görünmez yapılır (DWM "cloak": kaybolma animasyonu yok,
+    /// ekranda titreme olmaz), arkası yeniden kopyalanır ve Dock geri gelir. Gizliyse bir sonraki açılışta yapılır.
+    /// </summary>
+    public void OnWallpaperChanged()
+    {
+        wallpaperTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(1300), DispatcherPriority.Background, (_, _) =>
+        {
+            wallpaperTimer!.Stop();
+            if (!App.UseTranslucency || hwnd == IntPtr.Zero) return;
+            if (!IsVisible || reveal < 0.999) { backdrop = null; return; } // gizli/yarı açık: açılırken kopyalanır
+            int on = 1, off = 0;
+            DwmSetWindowAttribute(hwnd, 13 /*DWMWA_CLOAK*/, ref on, 4);
+            DwmFlush(); DwmFlush();
+            try { CaptureBackdrop(); }
+            finally { DwmSetWindowAttribute(hwnd, 13, ref off, 4); }
+        }, Dispatcher);
+        wallpaperTimer.Stop();
+        wallpaperTimer.Start();
+    }
+
     void ApplyBackdrop()
     {
         bool on = App.UseTranslucency;
@@ -480,7 +508,7 @@ public partial class DockWindow : Window
     int WidthPx(double scale)
     {
         double item = (double)Application.Current.Resources["ItemWidth"];
-        double dip = (items.Count + extras.Count + 1) * item   // uygulamalar + çöp kutusu
+        double dip = (items.Count + extras.Count + 2) * item   // Launchpad + uygulamalar + çöp kutusu
                    + 11 * (extras.Count > 0 ? 2 : 1)            // ayırıcı çizgiler (1 + 2×5)
                    + 12                                          // köşeler büyük yuvarlak: iki yanda ek pay
                    + 10                          // iç kenar boşluğu (StackPanel Margin 5,0)

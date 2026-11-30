@@ -10,7 +10,8 @@ namespace MacStyle;
 /// <summary>Yüksek çözünürlüklü uygulama simgeleri (önbellekli, bir kez yüklenir).</summary>
 internal static class IconLoader
 {
-    static readonly Dictionary<string, ImageSource?> cache = new(StringComparer.OrdinalIgnoreCase);
+    // Launchpad simgeleri arka plan iş parçacığında yükler: önbellek iş parçacığı güvenli olmalı
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource?> cache = new(StringComparer.OrdinalIgnoreCase);
     public const string RecycleBin = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
     public static ImageSource? ForApp(string id, string? exe, string? launch, IntPtr hwnd, int px)
@@ -20,7 +21,7 @@ internal static class IconLoader
 
         bool packaged = id.StartsWith("aumid:");
         // "|u2": Store uygulamalarının eski (mavi plakalı) disk önbelleği kullanılmasın
-        string disk = DiskName(packaged ? key + "|u2" : key, exe ?? launch);
+        string disk = DiskName(packaged ? key + "|u3" : key, exe ?? launch);
         img = LoadDisk(disk);
         if (img != null) { cache[key] = img; return img; }
 
@@ -135,12 +136,14 @@ internal static class IconLoader
         catch { return null; }
     }
 
-    static Windows.Management.Deployment.PackageManager? packages;
+    static readonly Lazy<Windows.Management.Deployment.PackageManager> packages = new(() => new());
 
     /// <summary>
-    /// Store uygulamasının plakasız simgesi. Windows'un kabuktan verdiği simge çoğu zaman uygulamanın
-    /// renkli (ör. mavi) kare plakasının üstünde küçük bir logodur; paketin içindeki
-    /// "targetsize-NN_altform-unplated" dosyaları ise Başlat menüsündeki gibi zeminsiz, tam boy simgedir.
+    /// Store uygulamasının zeminsiz simgesi. Windows'un kabuktan verdiği simge çoğu zaman uygulamanın
+    /// renkli (ör. mavi) kare plakasının üstünde küçük bir logodur. Paketteki asıl logo dosyaları ise
+    /// saydam zeminlidir (plakayı Windows ekler). Öncelik: "altform-unplated" (Başlat menüsündeki tam boy simge),
+    /// sonra "lightunplated", sonra boyut/ölçek nitelikli düz logo. Nitelikler dosya adında
+    /// (AppList.targetsize-48_altform-unplated.png) ya da klasör adında (targetsize-48_altform-unplated\AppList.png) olabilir.
     /// </summary>
     static ImageSource? FromPackage(string aumid, int px)
     {
@@ -149,38 +152,46 @@ internal static class IconLoader
         string family = aumid[..bang], appId = aumid[(bang + 1)..];
         try
         {
-            packages ??= new Windows.Management.Deployment.PackageManager();
-            var pkg = packages.FindPackagesForUser("", family).FirstOrDefault();
+            var pkg = packages.Value.FindPackagesForUser("", family).FirstOrDefault();
             if (pkg == null) return null;
             string root = pkg.InstalledLocation.Path;
             var doc = System.Xml.Linq.XDocument.Load(Path.Combine(root, "AppxManifest.xml"));
             var app = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "Application" && (string?)e.Attribute("Id") == appId);
             var visual = app?.Descendants().FirstOrDefault(e => e.Name.LocalName == "VisualElements");
-            string? logo = (string?)visual?.Attribute("Square44x44Logo");
+            string? logo = (string?)visual?.Attribute("Square44x44Logo") ?? (string?)visual?.Attribute("Square150x150Logo");
             if (string.IsNullOrEmpty(logo)) return null;
 
             string full = Path.Combine(root, logo);
-            string dir = Path.GetDirectoryName(full)!, stem = Path.GetFileNameWithoutExtension(full), ext = Path.GetExtension(full);
+            // Logonun bulunduğu klasörün en üst nitelikli olmayan klasörü (Assets) taranır
+            string dir = Path.GetDirectoryName(full)!, stem = Path.GetFileNameWithoutExtension(full).ToLowerInvariant(), ext = Path.GetExtension(full);
             if (!Directory.Exists(dir)) return null;
-            // Koyu Dock'ta "unplated" (açık renkli), yoksa "lightunplated"; en küçük yeterli boyut
-            string? best = null; int bestRank = int.MaxValue;
-            foreach (var f in Directory.EnumerateFiles(dir, stem + ".*" + ext, SearchOption.AllDirectories))
+            string? best = null; long bestRank = long.MaxValue;
+            foreach (var f in Directory.EnumerateFiles(dir, "*" + ext, SearchOption.AllDirectories))
             {
-                string n = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
-                if (n.Contains("contrast-")) continue;
-                bool light = n.Contains("altform-lightunplated");
-                if (!light && !n.Contains("altform-unplated")) continue;
-                int i = n.IndexOf("targetsize-", StringComparison.Ordinal);
-                if (i < 0) continue;
-                int j = i + 11, size = 0;
-                while (j < n.Length && char.IsDigit(n[j])) size = size * 10 + (n[j++] - '0');
-                if (size == 0) continue;
-                int rank = (light ? 100000 : 0) + (size >= px ? size : 50000 - size);
+                string name = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
+                if (name != stem && !name.StartsWith(stem + ".", StringComparison.Ordinal)) continue;
+                string q = Path.GetRelativePath(dir, f).ToLowerInvariant(); // klasör + dosya adındaki nitelikler
+                if (q.Contains("contrast-")) continue;
+                int kind = q.Contains("altform-unplated") ? 0 : q.Contains("altform-lightunplated") ? 1 : q.Contains("altform-") ? 9 : 2;
+                if (kind == 9) continue;
+                int size = Number(q, "targetsize-");
+                if (size == 0 && Number(q, "scale-") is int scale and > 0) size = 44 * scale / 100; // ölçek → yaklaşık piksel
+                if (size == 0) size = 44;
+                long rank = kind * 1_000_000L + (size >= px ? size : 100_000 - size);
                 if (rank < bestRank) { bestRank = rank; best = f; }
             }
             return best != null ? FromImageFile(best, px) : null;
         }
         catch { return null; }
+    }
+
+    static int Number(string s, string after)
+    {
+        int i = s.IndexOf(after, StringComparison.Ordinal);
+        if (i < 0) return 0;
+        int j = i + after.Length, n = 0;
+        while (j < s.Length && char.IsDigit(s[j])) n = n * 10 + (s[j++] - '0');
+        return n;
     }
 
     static ImageSource? FromShell(string parsingName, int px)

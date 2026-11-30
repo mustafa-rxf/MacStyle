@@ -6,7 +6,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using static MacStyle.Native;
@@ -26,13 +25,37 @@ internal sealed class LaunchpadWindow : Window
     public static void Toggle()
     {
         instance ??= new LaunchpadWindow();
-        if (instance.IsVisible && !instance.closing) instance.Dismiss();
+        if (instance.IsVisible && !instance.closing && !instance.prewarming) instance.Dismiss();
         else _ = instance.OpenAsync();
+    }
+
+    /// <summary>
+    /// Açılıştan sonra boştayken bir kez: pencereyi ekran dışında oluşturur, ızgarayı kurar ve simgeleri
+    /// arka planda yükler. Böylece ilk açılışta simgeler hazırdır ve animasyon takılmaz.
+    /// </summary>
+    public static async void Prewarm()
+    {
+        try
+        {
+            instance ??= new LaunchpadWindow();
+            var w = instance;
+            if (w.IsVisible || w.hwnd != IntPtr.Zero) return;
+            await SearchIndex.EnsureLoaded();
+            w.ComputeGrid();
+            w.prewarming = true;
+            w.ShowActivated = false;
+            w.Left = -30000; w.Top = -30000;
+            w.Show();
+            w.Build();
+            w.Hide();
+            w.prewarming = false;
+        }
+        catch (Exception ex) { App.Log(ex); }
     }
 
     const int Cols = 7, Rows = 5, PerPage = Cols * Rows;
     static readonly StringComparer NameOrder = StringComparer.Create(new CultureInfo("tr-TR"), true);
-    static readonly Brush Dim = Frozen(new SolidColorBrush(Color.FromArgb(0x59, 0, 0, 0)));
+    static readonly Brush Dim = Frozen(new SolidColorBrush(Color.FromArgb(0x66, 0, 0, 0)));
     static readonly Brush DotOn = Frozen(new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF)));
     static readonly Brush DotOff = Frozen(new SolidColorBrush(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)));
 
@@ -48,11 +71,18 @@ internal sealed class LaunchpadWindow : Window
     readonly StackPanel dots = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
     readonly TextBlock empty;
 
-    /// <summary>Simgeler Launchpad boyutunda ayrıca önbelleklenir (arama penceresindekiler küçük).</summary>
-    readonly Dictionary<string, ImageSource?> icons = new();
+    /// <summary>Simgeler Launchpad boyutunda ayrıca önbelleklenir (arama penceresindekiler küçük). Arka planda dolar.</summary>
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource?> icons = new();
+    /// <summary>Simgesi henüz gelmemiş görüntüler (anahtar → bekleyen Image'ler).</summary>
+    readonly Dictionary<string, List<Image>> waiting = new();
     List<List<(SearchEntry Entry, Image Image)>> pages = new();
+    /// <summary>Tüm uygulamaların hazır sayfaları (arama temizlenince yeniden kurulmaz).</summary>
+    List<UIElement> allGrids = new();
+    List<List<(SearchEntry Entry, Image Image)>> allPages = new();
+    string builtSignature = "";
+    Thread? loader;
     int page;
-    bool closing;
+    bool closing, prewarming;
     IntPtr hwnd;
     DateTime openedAt, lastWheel;
     double pageWidth, tileWidth, tileHeight, iconSize;
@@ -161,9 +191,8 @@ internal sealed class LaunchpadWindow : Window
     async Task OpenAsync()
     {
         closing = false;
-        var screenW = SystemParameters.PrimaryScreenWidth;
-        var screenH = SystemParameters.PrimaryScreenHeight;
-        Left = 0; Top = 0; Width = screenW; Height = screenH;
+        ComputeGrid();
+        Left = 0; Top = 0;
 
         // Arka plan: macOS gibi bulanık duvar kağıdı (pencereler görünmez)
         var bd = Widgets.Wallpaper ?? Backdrop.FromWallpaper();
@@ -171,17 +200,11 @@ internal sealed class LaunchpadWindow : Window
             ? new ImageBrush(bd.Image) { Stretch = Stretch.UniformToFill }
             : new SolidColorBrush(Color.FromRgb(0x1C, 0x1C, 0x22));
 
-        // Izgara ölçüleri ekran boyutuna göre
-        pageWidth = Math.Min(screenW - 160, 1400);
-        double gridH = screenH - 46 - 32 - 54 - 60;
-        tileWidth = pageWidth / Cols;
-        tileHeight = gridH / Rows;
-        iconSize = Math.Clamp(Math.Min(tileWidth, tileHeight) * 0.58, 48, 96);
-        pagesHost.Width = pageWidth;
-        pagesHost.Height = gridH;
-
-        search.Text = "";
+        if (search.Text.Length > 0) search.Text = "";
+        else if (page != 0) { page = 0; stripMove.BeginAnimation(TranslateTransform.XProperty, null); stripMove.X = 0; BuildDots(); }
+        if (allGrids.Count == 0 && SearchIndex.Apps.Count > 0) Build(); // önceden hazırlanmadıysa (hızlı açıldı)
         root.Opacity = 0;
+        ShowActivated = true;
         Show();
         ForceForeground(hwnd);
         Activate();
@@ -195,9 +218,36 @@ internal sealed class LaunchpadWindow : Window
         zoom.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(1.08, 1, dur) { EasingFunction = ease });
         zoom.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1.08, 1, dur) { EasingFunction = ease });
 
+        // Yeni kurulan/kaldırılan uygulamalar: liste arka planda tazelenir, değiştiyse animasyondan sonra yeniden kurulur
         SearchIndex.RefreshInBackground();
         await SearchIndex.EnsureLoaded();
-        if (IsVisible && !closing) Build();
+        if (IsVisible && !closing && Signature() != builtSignature)
+        {
+            await Task.Delay(300);
+            if (IsVisible && !closing && search.Text.Length == 0) Build();
+        }
+    }
+
+    /// <summary>Izgara ölçüleri ekran boyutuna göre.</summary>
+    void ComputeGrid()
+    {
+        double screenW = SystemParameters.PrimaryScreenWidth, screenH = SystemParameters.PrimaryScreenHeight;
+        Width = screenW; Height = screenH;
+        double newPageWidth = Math.Min(screenW - 160, 1400);
+        double gridH = screenH - 46 - 32 - 54 - 60;
+        if (Math.Abs(newPageWidth - pageWidth) > 0.5 || Math.Abs(gridH - pagesHost.Height) > 0.5) builtSignature = ""; // ekran değişti: yeniden kur
+        pageWidth = newPageWidth;
+        tileWidth = pageWidth / Cols;
+        tileHeight = gridH / Rows;
+        iconSize = Math.Clamp(Math.Min(tileWidth, tileHeight) * 0.58, 48, 96);
+        pagesHost.Width = pageWidth;
+        pagesHost.Height = gridH;
+    }
+
+    static string Signature()
+    {
+        var apps = SearchIndex.Apps;
+        return apps.Count + "|" + string.Join("|", apps.Select(a => a.Id ?? a.Launch));
     }
 
     void Dismiss()
@@ -221,49 +271,78 @@ internal sealed class LaunchpadWindow : Window
         zoom.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, 1.06, dur) { EasingFunction = ease });
     }
 
-    /// <summary>Uygulama listesine (ya da arama sonucuna) göre sayfaları yeniden kurar.</summary>
+    /// <summary>
+    /// Sayfaları gösterir. Arama boşsa tüm uygulamaların sayfaları (bir kez kurulur, liste değişmedikçe
+    /// yeniden kullanılır), değilse sadece sonuçların sayfaları.
+    /// </summary>
     void Build()
     {
         var q = search.Text.Trim();
         var all = SearchIndex.Apps;
-        List<SearchEntry> list = q.Length == 0
-            ? all.OrderBy(a => a.Name, NameOrder).ToList()
-            : all.Select(a => (a, s: SearchIndex.Match(q, a))).Where(x => x.s > 0)
-                 .OrderByDescending(x => x.s).ThenBy(x => x.a.Name, NameOrder).Select(x => x.a).ToList();
+        if (q.Length == 0)
+        {
+            string sig = Signature();
+            if (sig != builtSignature || allGrids.Count == 0)
+            {
+                waiting.Clear();
+                (allGrids, allPages) = MakePages(all.OrderBy(a => a.Name, NameOrder).ToList());
+                builtSignature = sig;
+            }
+            ShowPages(allGrids, allPages);
+            empty.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            var list = all.Select(a => (a, s: SearchIndex.Match(q, a))).Where(x => x.s > 0)
+                          .OrderByDescending(x => x.s).ThenBy(x => x.a.Name, NameOrder).Select(x => x.a).ToList();
+            var (grids, pg) = MakePages(list);
+            ShowPages(grids, pg);
+            empty.Visibility = list.Count == 0 && all.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        LoadIcons();
+    }
 
+    void ShowPages(List<UIElement> grids, List<List<(SearchEntry Entry, Image Image)>> pg)
+    {
         strip.Children.Clear();
-        pages = new();
+        foreach (var g in grids) strip.Children.Add(g);
+        pages = pg;
+        page = 0;
+        stripMove.BeginAnimation(TranslateTransform.XProperty, null);
+        stripMove.X = 0;
+        BuildDots();
+    }
+
+    (List<UIElement>, List<List<(SearchEntry Entry, Image Image)>>) MakePages(List<SearchEntry> list)
+    {
+        var grids = new List<UIElement>();
+        var pg = new List<List<(SearchEntry Entry, Image Image)>>();
         for (int start = 0; start < list.Count; start += PerPage)
         {
             var grid = new UniformGrid { Columns = Cols, Rows = Rows, Width = pageWidth, Height = pagesHost.Height, VerticalAlignment = VerticalAlignment.Top };
-            var images = new List<(SearchEntry, Image)>();
+            var images = new List<(SearchEntry Entry, Image Image)>();
             foreach (var entry in list.Skip(start).Take(PerPage))
             {
                 var (tile, image) = Tile(entry);
                 grid.Children.Add(tile);
                 images.Add((entry, image));
             }
-            strip.Children.Add(grid);
-            pages.Add(images);
+            grids.Add(grid);
+            pg.Add(images);
         }
-        empty.Visibility = list.Count == 0 && all.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        page = 0;
-        stripMove.BeginAnimation(TranslateTransform.XProperty, null);
-        stripMove.X = 0;
-        BuildDots();
-        LoadIcons();
+        return (grids, pg);
     }
 
     (Border Tile, Image Image) Tile(SearchEntry entry)
     {
         var image = new Image { Width = iconSize, Height = iconSize, HorizontalAlignment = HorizontalAlignment.Center };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-        if (icons.TryGetValue(entry.Id ?? entry.Launch, out var cached)) image.Source = cached;
+        if (icons.TryGetValue(Key(entry), out var cached)) image.Source = cached;
         var label = new TextBlock
         {
-            Text = entry.Name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, TextAlignment = TextAlignment.Center,
-            MaxWidth = tileWidth - 12, Margin = new Thickness(0, 7, 0, 0), HorizontalAlignment = HorizontalAlignment.Center,
-            Effect = new DropShadowEffect { BlurRadius = 4, ShadowDepth = 0.5, Opacity = 0.55, Color = Colors.Black, RenderingBias = RenderingBias.Performance },
+            Text = entry.Name, FontSize = 12.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis,
+            TextAlignment = TextAlignment.Center, MaxWidth = tileWidth - 12, Margin = new Thickness(0, 7, 0, 0),
+            HorizontalAlignment = HorizontalAlignment.Center,
         };
         var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         stack.Children.Add(image);
@@ -292,29 +371,61 @@ internal sealed class LaunchpadWindow : Window
         Dismiss();
     }
 
-    /// <summary>Simgeler sadece görünen sayfa ve komşuları için, boştayken teker teker yüklenir.</summary>
+    static string Key(SearchEntry e) => e.Id ?? e.Launch;
+
+    /// <summary>
+    /// Eksik simgeler arka planda (ayrı iş parçacığında) yüklenir: önce görünen sayfa, sonra diğerleri.
+    /// Arayüz hiç beklemez; gelen simge yerine yumuşakça belirir. Bir kez yüklenen simge hafızada kalır.
+    /// </summary>
     void LoadIcons()
     {
-        int px = (int)Math.Ceiling(iconSize * ShellWindow.Scale(this));
-        var todo = new List<(SearchEntry Entry, Image Image)>();
-        foreach (int p in new[] { page, page + 1, page - 1 })
-            if (p >= 0 && p < pages.Count) todo.AddRange(pages[p].Where(x => x.Image.Source == null));
-        int i = 0;
-        void Next()
+        int px = (int)Math.Ceiling(iconSize * Math.Max(1, VisualTreeHelper.GetDpi(this).DpiScaleX));
+        var order = new List<SearchEntry>();
+        var seen = new HashSet<string>();
+        for (int k = 0; k < pages.Count; k++)
         {
-            if (i >= todo.Count || !IsVisible) return;
-            var (entry, image) = todo[i++];
-            string key = entry.Id ?? entry.Launch;
-            if (!icons.TryGetValue(key, out var src))
+            int p = (page + k) % pages.Count; // görünen sayfadan başla
+            foreach (var (entry, image) in pages[p])
             {
-                try { src = IconLoader.ForApp(key, null, entry.Launch, IntPtr.Zero, px); }
-                catch (Exception ex) { App.Log(ex); }
-                icons[key] = src;
+                string key = Key(entry);
+                if (image.Source != null) continue;
+                if (icons.TryGetValue(key, out var ready)) { image.Source = ready; continue; }
+                if (!waiting.TryGetValue(key, out var list)) waiting[key] = list = new();
+                if (!list.Contains(image)) list.Add(image);
+                if (seen.Add(key)) order.Add(entry);
             }
-            image.Source = src;
-            Dispatcher.BeginInvoke(Next, DispatcherPriority.Background);
         }
-        Dispatcher.BeginInvoke(Next, DispatcherPriority.Background);
+        if (order.Count == 0) return;
+
+        var previous = loader;
+        loader = new Thread(() =>
+        {
+            previous?.Join(); // önceki yükleme bitsin (aynı simgeyi iki kez çıkarmasın)
+            foreach (var entry in order)
+            {
+                string key = Key(entry);
+                if (!icons.TryGetValue(key, out var src))
+                {
+                    try { src = IconLoader.ForApp(key, null, entry.Launch, IntPtr.Zero, px); }
+                    catch (Exception ex) { App.Log(ex); }
+                    icons[key] = src;
+                }
+                Dispatcher.BeginInvoke(() => Deliver(key, src), DispatcherPriority.Background);
+            }
+        }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "Launchpad simgeleri" };
+        loader.SetApartmentState(ApartmentState.STA); // kabuk simge fabrikası COM (STA) ister
+        loader.Start();
+    }
+
+    void Deliver(string key, ImageSource? src)
+    {
+        if (!waiting.Remove(key, out var images) || src == null) return;
+        foreach (var image in images)
+        {
+            image.Source = src;
+            if (IsVisible && !prewarming)
+                image.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+        }
     }
 
     void BuildDots()
@@ -339,7 +450,6 @@ internal sealed class LaunchpadWindow : Window
             new DoubleAnimation(-page * pageWidth, TimeSpan.FromMilliseconds(380)) { EasingFunction = new QuinticEase { EasingMode = EasingMode.EaseOut } });
         for (int i = 0; i < dots.Children.Count; i++)
             ((Ellipse)dots.Children[i]).Fill = i == page ? DotOn : DotOff;
-        LoadIcons();
     }
 
     void OnWheel(object sender, MouseWheelEventArgs e)
