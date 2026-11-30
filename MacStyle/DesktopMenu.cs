@@ -385,10 +385,42 @@ internal static class DesktopMenu
         catch (Exception ex) { App.Log(ex); Release(); return null; }
     }
 
+    static HwndSource? anchor;
+
+    /// <summary>
+    /// Sağ tık Explorer'a hiç ulaşmadığı için Windows ön plan iznini kimseye vermez; MacStyle arka plandayken açılan
+    /// menü fareyi yakalayamayıp hemen kapanıyordu (masaüstüne sol tık yapınca düzeliyordu). Menüden önce görünmez
+    /// bir pencereyi öne alırız.
+    /// </summary>
+    static void TakeForeground()
+    {
+        try
+        {
+            if (anchor == null)
+            {
+                anchor = new HwndSource(new HwndSourceParameters("MacStyle menü")
+                {
+                    WindowStyle = unchecked((int)0x80000000) /*WS_POPUP*/,
+                    ExtendedWindowStyle = 0x80 /*WS_EX_TOOLWINDOW*/,
+                    PositionX = -32000, PositionY = -32000, Width = 1, Height = 1,
+                });
+            }
+            Native.ShowWindow(anchor.Handle, 8 /*SW_SHOWNA*/);
+            if (Native.GetForegroundWindow() != anchor.Handle) Native.ForceForeground(anchor.Handle);
+        }
+        catch (Exception ex) { App.Log(ex); }
+    }
+
     static void Open(ContextMenu menu)
     {
         openMenu = menu;
-        menu.Closed += (_, _) => { if (openMenu == menu) openMenu = null; };
+        var opened = Environment.TickCount64;
+        menu.Closed += (_, _) =>
+        {
+            if (openMenu == menu) openMenu = null;
+            if (Environment.TickCount64 - opened < 300) App.Log($"Masaüstü menüsü hemen kapandı ({Environment.TickCount64 - opened} ms)");
+        };
+        TakeForeground();
         try { menu.IsOpen = true; }
         catch (Exception ex) { App.Log(ex); Release(); }
     }

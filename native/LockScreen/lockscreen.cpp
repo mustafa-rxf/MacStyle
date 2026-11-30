@@ -547,25 +547,54 @@ void Animate(double H)
     if (p >= 1) InterlockedExchange(&g_animating, 0);
 }
 
-// Dikey tema: "12:34" → "12\n34" (Windows her dakika kendi metnini yazar, biz yeniden çeviririz)
-void Verticalize()
+// Saat metnini biz yazarız: Windows'un biçimi (yön işaretleri, ÖÖ/ÖS) korunur, saat/dakika bizim saatimizden.
+// Dikey temada "12\n34". Böylece tema değişince metin geri döner ve Windows metni güncellemese bile saat ilerler.
+wchar_t g_winText[64];   // Windows'un yazdığı son metin (biçim örneği)
+bool g_h24 = true, g_hpad = true;
+
+void OwnClockText()
 {
-    if (!g_theme.vertical || !g_clock) return;
+    if (!g_clock) return;
     HStr t;
     if (FAILED(g_clock->get_Text(&t.h))) return;
-    wchar_t clean[64];
-    Clean(t.c(), clean, 64);
-    const wchar_t* s = clean;
-    const wchar_t* colon = nullptr;
-    for (const wchar_t* c = s; *c; ++c) if (IsColon(*c) && c > s && iswdigit(c[-1])) { colon = c; break; }
-    if (!colon) return;
-    wchar_t out[64];
-    int h = (int)(colon - s);
-    if (h <= 0 || h > 8) return;
-    // AM/PM gibi ekler atılır, sadece saat ve dakika
-    int m = 0;
-    while (m < 2 && iswdigit(colon[1 + m])) ++m;
-    swprintf(out, 64, L"%.*ls\n%.*ls", h, s, m, colon + 1);
+    const wchar_t* cur = t.c();
+    if (!wcschr(cur, L'\n') && LooksLikeTime(cur) && wcscmp(cur, g_winText) != 0)
+    {
+        wcsncpy(g_winText, cur, 63);
+        int hv = 0, len = 0;
+        const wchar_t* c = cur;
+        while (*c && !iswdigit(*c)) ++c;
+        for (; iswdigit(*c); ++c, ++len) hv = hv * 10 + (*c - L'0');
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        g_h24 = hv == 0 || hv > 12 || hv == st.wHour;
+        g_hpad = len >= 2;
+    }
+    if (!g_winText[0]) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    int hour = g_h24 ? st.wHour : (st.wHour % 12 == 0 ? 12 : st.wHour % 12);
+    wchar_t hs[8], ms[8], out[96];
+    swprintf(hs, 8, g_hpad ? L"%02d" : L"%d", hour);
+    swprintf(ms, 8, L"%02d", st.wMinute);
+    if (g_theme.vertical) swprintf(out, 96, L"%ls\n%ls", hs, ms);
+    else
+    {
+        // Örnek metindeki ilk rakam grubu saat, ikincisi dakika; geri kalan aynen
+        int n = 0, run = 0;
+        for (const wchar_t* c = g_winText; *c && n < 90;)
+        {
+            if (iswdigit(*c) && run < 2)
+            {
+                for (const wchar_t* r = run == 0 ? hs : ms; *r; ++r) out[n++] = *r;
+                while (iswdigit(*c)) ++c;
+                ++run;
+            }
+            else out[n++] = *c++;
+        }
+        out[n] = 0;
+    }
+    if (wcscmp(out, cur) == 0) return;
     HSTRING v = Make(out);
     g_clock->put_Text(v);
     WindowsDeleteString(v);
@@ -636,6 +665,11 @@ void Apply()
             g_clock->put_LineStackingStrategy(1 /*BlockLineHeight*/);
             g_clock->put_LineHeight(size * 0.86);
         }
+        else
+        {
+            g_clock->put_LineStackingStrategy(0 /*MaxHeight*/);
+            g_clock->put_LineHeight(0 /*otomatik*/);
+        }
         g_clockMove = NewMove();
         if (g_clockMove) Attach(g_clock, g_clockMove);
         if (g_date)
@@ -655,7 +689,7 @@ void Apply()
         g_lastText[0] = 0;
     }
     if (!g_clockMove) return;
-    Verticalize();
+    OwnClockText();
 
     // Dakika değişti mi (Windows'un yazdığı metin)? → animasyon
     {
