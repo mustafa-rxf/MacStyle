@@ -23,7 +23,7 @@ internal static class Widgets
 {
     public static readonly (string Type, string Name)[] Types =
     {
-        ("Clock", "Saat"), ("Calendar", "Takvim"), ("Battery", "Pil"), ("Notes", "Notlar"),
+        ("Clock", "Saat"), ("Calendar", "Takvim"), ("Battery", "Pil"), ("Notes", "Notlar"), ("Music", "Şimdi Çalıyor (sözler)"),
     };
 
     static readonly List<WidgetWindow> windows = new();
@@ -92,6 +92,7 @@ internal sealed class WidgetWindow : Window
     {
         "Calendar" => new Size(330, 166),
         "Notes" => new Size(210, 210),
+        "Music" => new Size(330, 340),
         _ => new Size(166, 166),
     };
 
@@ -128,6 +129,13 @@ internal sealed class WidgetWindow : Window
         var menu = new ContextMenu();
         var remove = new MenuItem { Header = "Widget'ı Kaldır" };
         remove.Click += (_, _) => Widgets.Remove(this);
+        if (cfg.Type == "Music")
+        {
+            var lyrics = new MenuItem { Header = "Sözleri Göster", IsCheckable = true, IsChecked = cfg.ShowLyrics };
+            lyrics.Click += (_, _) => { foreach (var v in root.Children.OfType<NowPlayingView>()) v.SetLyricsEnabled(lyrics.IsChecked); };
+            menu.Items.Add(lyrics);
+            menu.Items.Add(new Separator());
+        }
         menu.Items.Add(remove);
         ContextMenu = menu;
 
@@ -208,6 +216,7 @@ internal sealed class WidgetWindow : Window
         "Calendar" => CalendarContent(),
         "Battery" => BatteryContent(),
         "Notes" => NotesContent(),
+        "Music" => new NowPlayingView(Config),
         _ => ClockContent(),
     };
 

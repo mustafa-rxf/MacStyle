@@ -17,7 +17,7 @@ namespace MacStyle;
 /// </summary>
 internal static class Showcase
 {
-    public static bool Active { get; private set; }
+    public static bool Active { get; internal set; }
     public const string WifiName = "Home";
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);

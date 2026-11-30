@@ -57,7 +57,14 @@ public partial class DockWindow : Window
         refreshLate.Tick += (_, _) => { refreshLate.Stop(); RefreshRunning(); };
 
         hideDelay.Tick += (_, _) => { hideDelay.Stop(); TryHide(); };
-        desktopCheck.Tick += (_, _) => { desktopCheck.Stop(); if (AutoHide && !fullscreen && DesktopVisible()) ShowDock(); };
+        desktopCheck.Tick += (_, _) => DesktopCheckTick();
+        glassRefresh.Tick += (_, _) =>
+        {
+            // Dock görünürken arkası değişti: camı yeniden çek (ekran kopyası katmanlı pencereleri, yani
+            // Dock'un kendisini içermez). Uygulama çizimini bitirsin diye iki kez: hemen ve biraz sonra.
+            if (++glassStep >= 2) glassRefresh.Stop(); else glassRefresh.Interval = TimeSpan.FromMilliseconds(450);
+            if (revealTarget > 0 && !fadeHide && IsVisible) CaptureBackdrop();
+        };
         MouseEnter += (_, _) => hideDelay.Stop();
         MouseLeave += (_, _) => { magnified = false; RelaxIcons(); ScheduleHide(); };
         MouseMove += Dock_MouseMove;
@@ -142,12 +149,38 @@ public partial class DockWindow : Window
     void CheckDesktopSoon()
     {
         if (!AutoHide) return;
+        desktopCheckStep = 0;
         desktopCheck.Stop();
+        desktopCheck.Interval = TimeSpan.FromMilliseconds(260);
         desktopCheck.Start();
+    }
+
+    // Masaüstü/uygulama kararı: hemen ve kısa süre sonra bir kez daha (VS Code gibi uygulamalar pencereyi
+    // önce görünmez/gizli açar; ilk bakışta "masaüstü" görünür, pencere biraz sonra belirir).
+    int desktopCheckStep;
+    void DesktopCheckTick()
+    {
+        desktopCheck.Stop();
+        if (!AutoHide || fullscreen) return;
+        if (DesktopVisible()) ShowDock();
+        else if (revealTarget > 0 && openMenus == 0 && !IsMouseOver && !CursorInDockZone()) { HideNow(); return; }
+        if (++desktopCheckStep < 3) { desktopCheck.Interval = TimeSpan.FromMilliseconds(400); desktopCheck.Start(); }
+    }
+
+    readonly DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    int glassStep;
+    void RefreshGlassSoon()
+    {
+        if (revealTarget <= 0 || !App.UseTranslucency) return;
+        glassStep = 0;
+        glassRefresh.Stop();
+        glassRefresh.Interval = TimeSpan.FromMilliseconds(120);
+        glassRefresh.Start();
     }
 
     void OnForegroundChanged(IntPtr fg)
     {
+        RefreshGlassSoon();
         if (!AutoHide) return;
         // Masaüstüne geçilince Dock çıksın (pencere animasyonu bitince, arkasını doğru kopyalamak için)
         if (IsDesktopWindow(fg) || IsIconic(fg) || !AppWindowOnPrimary()) { CheckDesktopSoon(); return; }
@@ -169,6 +202,25 @@ public partial class DockWindow : Window
     }
 
     /// <summary>README görselleri: Dock'u tamamen görünür yerine koyar.</summary>
+    /// <summary>Geliştirme: Dock görünürken camı art arda yeniler, her adımı PNG olarak kaydeder.</summary>
+    internal async Task GlassTest(string dir)
+    {
+        ShowcaseReveal();
+        for (int i = 1; i <= 5; i++)
+        {
+            await Task.Delay(300);
+            CaptureBackdrop();
+            await Task.Delay(100);
+            double s = ShellWindow.Scale(this);
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(ActualWidth * s), (int)(ActualHeight * s), 96 * s, 96 * s, PixelFormats.Pbgra32);
+            rtb.Render(this);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var f = File.Create(Path.Combine(dir, $"glass{i}.png"));
+            enc.Save(f);
+        }
+    }
+
     internal void ShowcaseReveal()
     {
         hideDelay.Stop();
@@ -421,9 +473,19 @@ public partial class DockWindow : Window
     {
         if (!App.UseTranslucency || lastWidthPx <= 0) return;
         int m = (int)(30 * ShellWindow.Scale(this));
-        backdrop = Backdrop.Capture(xPx - m, yShownPx - m, lastWidthPx + 2 * m, lastHeightPx + 2 * m, Backdrop.Tone.Clear, blur: 2);
+        // Ekran kopyası saydam pencereleri de içerir: Dock ekrandayken kendi camını da çeker, her yenilemede
+        // cam üst üste biner ve parlar. Çekim süresince Dock'u ekran görüntülerinden hariç tut (ekranda görünmeye
+        // devam eder); DwmFlush, işaretin bir sonraki karede uygulanmasını bekler.
+        bool exclude = hwnd != IntPtr.Zero && IsVisible;
+        if (exclude) { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); DwmFlush(); }
+        try { backdrop = Backdrop.Capture(xPx - m, yShownPx - m, lastWidthPx + 2 * m, lastHeightPx + 2 * m, Backdrop.Tone.Clear, blur: 2); }
+        finally { if (exclude) SetWindowDisplayAffinity(hwnd, WDA_NONE); }
         ApplyBackdrop();
     }
+
+    const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
 
     void ApplyBackdrop()
     {
@@ -497,7 +559,8 @@ public partial class DockWindow : Window
         {
             int code = (int)wParam & 0x7FFF;
             // Pencere kapandı (2), küçültüldü/büyütüldü (5) ya da "hiçbir şey" öne geçti (4, pencere yok): masaüstü göründü mü?
-            if (code is HSHELL_WINDOWDESTROYED or 5 /*HSHELL_GETMINRECT*/ || code == 4 /*HSHELL_WINDOWACTIVATED*/ && lParam == IntPtr.Zero)
+            if (code is 1 /*HSHELL_WINDOWCREATED*/ or HSHELL_WINDOWDESTROYED or 5 /*HSHELL_GETMINRECT*/) RefreshGlassSoon();
+            if (code is 1 /*HSHELL_WINDOWCREATED*/ or HSHELL_WINDOWDESTROYED or 5 /*HSHELL_GETMINRECT*/ || code == 4 /*HSHELL_WINDOWACTIVATED*/ && lParam == IntPtr.Zero)
                 CheckDesktopSoon();
             if (code is HSHELL_WINDOWCREATED or HSHELL_WINDOWDESTROYED or HSHELL_WINDOWREPLACED)
             {

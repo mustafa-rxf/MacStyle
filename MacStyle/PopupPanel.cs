@@ -137,6 +137,8 @@ internal static class PopupPanel
         public Anchor Anchor;
         public IntPtr Hwnd;
         public DateTime OpenedAt = DateTime.MaxValue;
+        /// <summary>Dışarı tıklama/odak kaybıyla en son ne zaman kapandı.</summary>
+        public DateTime DismissedAt = DateTime.MinValue;
         public bool Prewarming, Hiding;
         public Action? StopOutside;
         public Action ApplyGlass = () => { };
@@ -242,6 +244,7 @@ internal static class PopupPanel
     static void Dismiss(State st, bool animate)
     {
         var w = st.Window;
+        if (w.IsVisible && !st.Hiding) st.DismissedAt = DateTime.UtcNow;
         st.StopOutside?.Invoke();
         st.StopOutside = null;
         open.Remove(w);
@@ -356,10 +359,12 @@ internal static class PopupPanel
     /// <summary>Panel açıksa kapatır, değilse açar. Panel bir kez oluşturulur, sonra hep yeniden kullanılır.</summary>
     public static void Toggle<T>(ref T? current, Func<T> create) where T : Window
     {
-        if (current != null && states.TryGetValue(current, out var cs) && current.IsVisible && !cs.Hiding)
+        if (current != null && states.TryGetValue(current, out var cs))
         {
-            current.Close();
-            return;
+            if (current.IsVisible && !cs.Hiding) { current.Close(); return; }
+            // Panel açıkken simgesine tıklanınca: aynı tıklama önce "dışarı tıklandı/odak gitti" diye paneli
+            // kapatmış olabilir. Hemen ardından gelen bu tıklama tekrar açmasın (aç-kapa titremesi olmasın).
+            if ((DateTime.UtcNow - cs.DismissedAt).TotalMilliseconds < 350) return;
         }
         if (current != null && !states.ContainsKey(current)) current = null; // gerçekten kapanmış
         current ??= create();

@@ -75,6 +75,58 @@ public partial class App : Application
             try { Wallpapers.Apply(e.Args[1]); } catch (Exception ex) { Log(ex); Shutdown(1); return; }
             Shutdown(0); return;
         }
+        // Geliştirme: söz aramasını dener:  --lyrics <sanatçı> <şarkı> <saniye> <dosya>
+        if (e.Args.Length == 5 && e.Args[0] == "--lyrics")
+        {
+            var (ct0, ca0) = NowPlayingView.CleanUp(e.Args[2], e.Args[1]);
+            var r = Task.Run(() => Lyrics.GetAsync(ca0, ct0, "", TimeSpan.FromSeconds(int.Parse(e.Args[3])), CancellationToken.None)).GetAwaiter().GetResult();
+            File.WriteAllText(e.Args[4], r == null ? "yok" : $"synced={r.Synced.Count} plain={r.Plain.Count}\n" + string.Join("\n", r.Synced.Take(4).Select(l => $"{l.At} {l.Text}")));
+            Shutdown(); return;
+        }
+        // Geliştirme: bir widget'ı PNG olarak kaydeder:  --widgetsnap <tür> <dosya> [demo]
+        if (e.Args.Length >= 3 && e.Args[0] == "--widgetsnap")
+        {
+            Config = Config.Load();
+            if (e.Args.Length > 3) Showcase.Active = true;
+            Widgets.RefreshWallpaper();
+            var ww = new WidgetWindow(new WidgetConfig { Type = e.Args[1], X = 40, Y = 60 }, false);
+            ww.Show();
+            Dispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    await Task.Delay(5000);
+                    double sc = ShellWindow.Scale(ww);
+                    var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(ww.ActualWidth * sc), (int)(ww.ActualHeight * sc), 96 * sc, 96 * sc, System.Windows.Media.PixelFormats.Pbgra32);
+                    rtb.Render(ww);
+                    var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                    using var f = File.Create(e.Args[2]);
+                    enc.Save(f);
+                }
+                catch (Exception ex) { File.WriteAllText(e.Args[2] + ".txt", ex.ToString()); }
+                Shutdown();
+            });
+            return;
+        }
+        // Geliştirme: Dock camının kendi kendini çekmediğini dener:  --glasstest <klasör>
+        if (e.Args.Length == 2 && e.Args[0] == "--glasstest")
+        {
+            Config = Config.Load();
+            Directory.CreateDirectory(e.Args[1]);
+            double ic = Math.Clamp(Config.IconSize, 24, 96);
+            Resources["IconSize"] = ic; Resources["ItemWidth"] = ic + 8; Resources["DockHeight"] = ic + 17; Resources["SeparatorHeight"] = ic * 0.75;
+            AppBar.Disabled = true;
+            var dock = new DockWindow();
+            dock.Show();
+            Dispatcher.BeginInvoke(async () =>
+            {
+                try { await Task.Delay(2500); await dock.GlassTest(e.Args[1]); }
+                catch (Exception ex) { File.WriteAllText(Path.Combine(e.Args[1], "error.txt"), ex.ToString()); }
+                Shutdown();
+            });
+            return;
+        }
         // Geliştirme: Enerji Tasarrufu anahtarını dener:  --energysaver on|off  (çıkış kodu 0 = istenen duruma geçti)
         if (e.Args.Length == 2 && e.Args[0] == "--energysaver")
         {

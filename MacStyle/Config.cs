@@ -20,6 +20,7 @@ public sealed class WidgetConfig
     public double X { get; set; }
     public double Y { get; set; }
     public string? Text { get; set; }
+    public bool ShowLyrics { get; set; } = true;
 }
 
 public sealed class Config

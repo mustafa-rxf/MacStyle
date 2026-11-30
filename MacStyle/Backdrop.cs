@@ -56,9 +56,10 @@ internal sealed class Backdrop
         bool dark = luma < 0.58;
         double sat = 1.3;
         double mul, add;
-        if (tone == Tone.Clear) { mul = 0.97; add = 255 * 0.04; }
-        else if (dark) { mul = 0.90; add = 255 * 0.02; }
-        else { mul = 0.90; add = 255 * 0.09; }
+        // Çok hafif beyaz örtü: cam arkadakiyle karışmasın, kendi yüzeyi olduğu belli olsun
+        if (tone == Tone.Clear) { mul = 0.95; add = 255 * 0.055; }
+        else if (dark) { mul = 0.88; add = 255 * 0.05; }
+        else { mul = 0.88; add = 255 * 0.11; }
         for (int i = 0; i < px.Length; i += 4)
         {
             double b = px[i], g = px[i + 1], r = px[i + 2];
