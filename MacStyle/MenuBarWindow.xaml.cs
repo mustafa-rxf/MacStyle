@@ -386,21 +386,6 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(snap);
         sub.Items.Add(grid);
         sub.Items.Add(alttab);
-        if (TitleBars.Available)
-        {
-            var bars = new MenuItem
-            {
-                Header = "Mac tarzı pencere düğmeleri (deneysel)" + (TitleBars.BlockedByAntiCheat ? " — oyun koruması açık" : ""),
-                IsCheckable = true, IsChecked = App.Config.MacTitleBars,
-            };
-            bars.Click += (_, _) =>
-            {
-                App.Config.MacTitleBars = bars.IsChecked; App.Config.Save();
-                if (!bars.IsChecked) { TitleBars.Disable(); return; }
-                if (TitleBars.Enable() is { } problem) Notify(problem);
-            };
-            sub.Items.Add(bars);
-        }
         var widgets = new MenuItem { Header = "Masaüstüne Widget Ekle" };
         foreach (var (type, name) in Widgets.Types)
             widgets.Items.Add(Item(name, () => Widgets.Add(type)));

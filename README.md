@@ -34,7 +34,6 @@
   - Works on stacked dual screens such as the ASUS Zenbook Duo: the Dock never leaks onto the second screen.
 - **Liquid Glass.** Panels refract and blur what is behind them, with light-catching edges. The glass is computed once when a panel opens, so it costs nothing at rest.
 - **Mac-style Alt+Tab** app switcher.
-- **Mac window buttons (experimental, off by default):** a Mac title bar (red/yellow/green buttons, centered title) on regular app windows, 64 and 32 bit, File Explorer included, in place of the Windows buttons (logo menu → MacStyle). A small native DLL (`native/TitleBars`) is loaded into apps through a standard Windows hook. It never loads into games, anti-cheat protected processes, browsers or apps that draw their own title bar, and it switches itself off while an anti-cheat service (Vanguard, EasyAntiCheat, BattlEye, FACEIT...) is running.
 - **Launchpad:** the first icon in the Dock. All your apps in a full-screen grid over the blurred wallpaper, with pages (scroll, arrow keys or the dots) and type-to-filter search.
 - **Desktop widgets:** clock, calendar, battery, notes, weather (any city, via Open-Meteo, no API key) and system (CPU, memory, disk), freely placed.
 - **Six original wallpapers** (rolling hills at dusk and night, liquid glass ribbons, ocean flow and more), one click away in the logo menu under *Duvar Kağıdı*.
