@@ -35,6 +35,8 @@
   <ItemGroup>
     <!-- Menüden seçilebilen duvar kağıtları (tools/wallpapers.py ile üretildi) -->
     <None Include="Wallpapers\*.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Windhawk modu (Windows 10/11 Mac tarzı kilit ekranı): menüden panoya kopyalanır -->
+    <EmbeddedResource Include="..\windhawk\macstyle-lockscreen.wh.cpp" LogicalName="macstyle-lockscreen.wh.cpp" />
   </ItemGroup>
 
 </Project>

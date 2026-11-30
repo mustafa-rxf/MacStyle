@@ -38,6 +38,7 @@
 - **Launchpad:** the first icon in the Dock. All your apps in a full-screen grid over the blurred wallpaper, with pages (scroll, arrow keys or the dots) and type-to-filter search.
 - **Desktop widgets:** clock, calendar, battery, notes, weather (any city, via Open-Meteo, no API key) and system (CPU, memory, disk), freely placed.
 - **Six original wallpapers** (rolling hills at dusk and night, liquid glass ribbons, ocean flow and more), one click away in the logo menu under *Duvar Kağıdı*.
+- **Mac lock screen mod for Windhawk** (`windhawk/macstyle-lockscreen.wh.cpp`, Windows 10 and 11): the date above a big centered clock, widgets and dimming removed. Copy it from the logo menu → MacStyle → *Mac Kilit Ekranı ve Menüler*, then paste it into a new mod in [Windhawk](https://windhawk.net).
 - **Mac-style lock screen** (optional): the lock screen shows your desktop wallpaper and follows it when it changes, with Spotlight images and tips turned off. Your previous lock screen settings are restored when you turn it off.
 - **Hides the Windows taskbar** while running. The taskbar is restored on exit, on crash recovery and on uninstall.
 - **Optional system tweaks:** Snap layouts on/off and free desktop icon placement.

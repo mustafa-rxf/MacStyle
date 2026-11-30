@@ -388,7 +388,8 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(alttab);
         // Windows'un kendi kilit ekranı ve sağ tık menüleri: Windhawk modlarıyla (Windows 11)
         var windhawk = new MenuItem { Header = "Mac Kilit Ekranı ve Menüler (Windhawk)" };
-        windhawk.Items.Add(Item("Kilit ekranı: Lock Screen Clock Styler → \"Minimalist Sonoma\"", () => OpenWindhawk("lock-screen-clock-styler")));
+        windhawk.Items.Add(Item("Mac kilit ekranı modu (Windows 10 ve 11): kodu kopyala…", CopyLockScreenMod));
+        windhawk.Items.Add(Item("Kilit ekranı (Windows 11): Lock Screen Clock Styler → \"Minimalist Sonoma\"", () => OpenWindhawk("lock-screen-clock-styler")));
         windhawk.Items.Add(Item("Sağ tık menüleri: Explorer Translucent Menus", () => OpenWindhawk("explorer-translucent-menus")));
         windhawk.Items.Add(new Separator());
         windhawk.Items.Add(Item("Windhawk'ı indir…", () => Open("https://windhawk.net")));
@@ -445,11 +446,27 @@ public partial class MenuBarWindow : Window
     /// Windhawk modunun sayfası. Windows'un kilit ekranı ve Gezgin menüleri güvenli/sistem süreçlerinde çizilir;
     /// onları MacStyle değil, Windhawk'ın açık kaynak modları değiştirir (sadece Windows 11 22H2+).
     /// </summary>
+    /// <summary>MacStyle'ın kendi kilit ekranı modunu (windhawk/macstyle-lockscreen.wh.cpp) panoya koyar.</summary>
+    static void CopyLockScreenMod()
+    {
+        using var s = typeof(MenuBarWindow).Assembly.GetManifestResourceStream("macstyle-lockscreen.wh.cpp");
+        if (s == null) { Notify("Mod dosyası bulunamadı."); return; }
+        Clipboard.SetText(new StreamReader(s).ReadToEnd());
+        bool installed = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windhawk", "windhawk.exe"));
+        Notify("Mac kilit ekranı modunun kodu panoya kopyalandı.\n\n" +
+               (installed ? "" : "1. Önce Windhawk'ı kurun: windhawk.net (açılıyor)\n") +
+               "• Windhawk'ta sağ üstteki \"Create a New Mod\" (Yeni Mod Oluştur) düğmesine basın.\n" +
+               "• Açılan düzenleyicideki her şeyi silip Ctrl+V ile yapıştırın.\n" +
+               "• Soldaki \"Compile Mod\" (Derle) düğmesine basın, sonra \"Exit Editing Mode\" deyin.\n" +
+               "• Ekranı kilitleyip (Win+L) deneyin. Ayarlar sekmesinden saat boyutu ve konumu değişir.");
+        if (!installed) Open("https://windhawk.net");
+    }
+
     static void OpenWindhawk(string mod)
     {
         if (Environment.OSVersion.Version.Build < 22621)
         {
-            Notify("Bu mod sadece Windows 11 22H2 ve sonrasında çalışıyor. Bu bilgisayar Windows 10.");
+            Notify("Bu mod sadece Windows 11 22H2 ve sonrasında çalışıyor. Bu bilgisayar Windows 10.\n\nKilit ekranı için bu menüdeki \"Mac kilit ekranı modu (Windows 10 ve 11)\" seçeneğini kullanın.");
             return;
         }
         bool installed = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windhawk", "windhawk.exe"));
