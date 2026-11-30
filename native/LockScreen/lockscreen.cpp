@@ -182,10 +182,25 @@ void Walk(IDependencyObject* d, F&& visit, int depth = 0)
     }
 }
 
-bool LooksLikeTime(const wchar_t* t)
+// Windows saati "11:30" diye değil, yön işaretleri (U+200E, U+202A...) ve "∶" (U+2236) ile yazar
+bool IsColon(wchar_t c) { return c == L':' || c == 0x2236 || c == 0xFF1A || c == L'.'; }
+bool IsMark(wchar_t c) { return c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069); }
+
+// Yön işaretleri atılmış saat metni
+void Clean(const wchar_t* in, wchar_t* out, int cap)
 {
-    const wchar_t* colon = wcschr(t, L':');
-    return colon && colon > t && iswdigit(colon[-1]) && iswdigit(colon[1]);
+    int n = 0;
+    for (; *in && n < cap - 1; ++in) if (!IsMark(*in)) out[n++] = *in;
+    out[n] = 0;
+}
+
+bool LooksLikeTime(const wchar_t* raw)
+{
+    wchar_t t[64];
+    Clean(raw, t, 64);
+    for (const wchar_t* c = t; *c; ++c)
+        if (IsColon(*c) && c > t && iswdigit(c[-1]) && iswdigit(c[1])) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------- Tema
@@ -530,8 +545,11 @@ void Verticalize()
     if (!g_theme.vertical || !g_clock) return;
     HStr t;
     if (FAILED(g_clock->get_Text(&t.h))) return;
-    const wchar_t* s = t.c();
-    const wchar_t* colon = wcschr(s, L':');
+    wchar_t clean[64];
+    Clean(t.c(), clean, 64);
+    const wchar_t* s = clean;
+    const wchar_t* colon = nullptr;
+    for (const wchar_t* c = s; *c; ++c) if (IsColon(*c) && c > s && iswdigit(c[-1])) { colon = c; break; }
     if (!colon) return;
     wchar_t out[64];
     int h = (int)(colon - s);

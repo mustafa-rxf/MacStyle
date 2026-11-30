@@ -361,7 +361,10 @@ internal static class DesktopMenu
             if (!full) AddViewItems(menu.Items, view);
             Fill(menu.Items, hmenu, view, pt);
             if (menu.Items.Count == 0) { Release(); return null; }
-            menu.Closed += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(Release, DispatcherPriority.Background);
+            // Kapanınca sadece kendi kabuk nesnelerini bırakır: menü açıkken başka yere sağ tıklanınca yeni menü
+            // önce hazırlanır, eskisinin kapanışı yenisini silmesin
+            var mine = cm;
+            menu.Closed += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(() => { if (current == mine) Release(); }, DispatcherPriority.Background);
             menu.Opened += (_, _) =>
             {
                 // Klavye (ok tuşları, Esc) çalışsın: menü öne gelsin
