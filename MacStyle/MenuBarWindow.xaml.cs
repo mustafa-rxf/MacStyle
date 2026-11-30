@@ -386,6 +386,13 @@ public partial class MenuBarWindow : Window
         sub.Items.Add(snap);
         sub.Items.Add(grid);
         sub.Items.Add(alttab);
+        // Windows'un kendi kilit ekranı ve sağ tık menüleri: Windhawk modlarıyla (Windows 11)
+        var windhawk = new MenuItem { Header = "Mac Kilit Ekranı ve Menüler (Windhawk)" };
+        windhawk.Items.Add(Item("Kilit ekranı: Lock Screen Clock Styler → \"Minimalist Sonoma\"", () => OpenWindhawk("lock-screen-clock-styler")));
+        windhawk.Items.Add(Item("Sağ tık menüleri: Explorer Translucent Menus", () => OpenWindhawk("explorer-translucent-menus")));
+        windhawk.Items.Add(new Separator());
+        windhawk.Items.Add(Item("Windhawk'ı indir…", () => Open("https://windhawk.net")));
+        sub.Items.Add(windhawk);
         var widgets = new MenuItem { Header = "Masaüstüne Widget Ekle" };
         foreach (var (type, name) in Widgets.Types)
             widgets.Items.Add(Item(name, () => Widgets.Add(type)));
@@ -433,6 +440,22 @@ public partial class MenuBarWindow : Window
     }
 
     static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+
+    /// <summary>
+    /// Windhawk modunun sayfası. Windows'un kilit ekranı ve Gezgin menüleri güvenli/sistem süreçlerinde çizilir;
+    /// onları MacStyle değil, Windhawk'ın açık kaynak modları değiştirir (sadece Windows 11 22H2+).
+    /// </summary>
+    static void OpenWindhawk(string mod)
+    {
+        if (Environment.OSVersion.Version.Build < 22621)
+        {
+            Notify("Bu mod sadece Windows 11 22H2 ve sonrasında çalışıyor. Bu bilgisayar Windows 10.");
+            return;
+        }
+        bool installed = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Windhawk", "windhawk.exe"));
+        if (!installed) Notify("Önce Windhawk'ı kurun (windhawk.net, ücretsiz). Sonra bu menüden modu açıp Windhawk'ta \"Yükle\" deyin.");
+        Open(installed ? $"https://windhawk.net/mods/{mod}" : "https://windhawk.net");
+    }
     static void Run(string exe, string args) => Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
 
     static void Confirm(string question, Action action)
