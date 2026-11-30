@@ -60,6 +60,8 @@
         <!-- Menüler açık renkli: yazı her zaman koyu -->
         <SolidColorBrush x:Key="MenuFg" Color="#FF1D1D1F"/>
         <SolidColorBrush x:Key="MenuBorder" Color="#24000000"/>
+        <!-- Liquid Glass menü: arkadaki bulanık görüntünün üstünde buzlu açık katman (yazı her duvar kağıdında okunur) -->
+        <SolidColorBrush x:Key="MenuTint" Color="#B8F7F6F8"/>
         <Style TargetType="ContextMenu">
             <Setter Property="OverridesDefaultStyle" Value="True"/>
             <Setter Property="HasDropShadow" Value="True"/>
@@ -69,9 +71,12 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ContextMenu">
-                        <Border Background="{StaticResource MenuBg}" BorderBrush="{StaticResource MenuBorder}"
-                                BorderThickness="0.5" CornerRadius="12" Padding="5" MinWidth="220">
-                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                        <!-- Surface: açılınca arkasındaki ekranın camı ile boyanır (MenuGlass) -->
+                        <Border x:Name="Surface" Background="{StaticResource MenuBg}" BorderBrush="{StaticResource MenuBorder}"
+                                BorderThickness="0.5" CornerRadius="14" MinWidth="220">
+                            <Border Background="{StaticResource MenuTint}" CornerRadius="14" Padding="5">
+                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                            </Border>
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
@@ -113,10 +118,12 @@
                             </Border>
                             <Popup x:Name="PART_Popup" Placement="Right" HorizontalOffset="2" VerticalOffset="-6"
                                    IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
-                                   AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                                   AllowsTransparency="True" Focusable="False" PopupAnimation="None">
                                 <Border Background="{StaticResource MenuBg}" BorderBrush="{StaticResource MenuBorder}"
-                                        BorderThickness="0.5" CornerRadius="12" Padding="5" MinWidth="210">
-                                    <StackPanel IsItemsHost="True"/>
+                                        BorderThickness="0.5" CornerRadius="14" MinWidth="210">
+                                    <Border Background="{StaticResource MenuTint}" CornerRadius="14" Padding="5">
+                                        <StackPanel IsItemsHost="True"/>
+                                    </Border>
                                 </Border>
                             </Popup>
                         </Grid>

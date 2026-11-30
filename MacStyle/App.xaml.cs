@@ -158,6 +158,7 @@ public partial class App : Application
                 closed = (_, _) => { stop(); m.Closed -= closed; };
                 m.Closed += closed;
             }));
+        MenuGlass.Register(); // sağ tık menüleri Liquid Glass
         DebugStats.Start();
         if (PerfOn) { using var pr = System.Diagnostics.Process.GetCurrentProcess(); Perf($"mem start: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB"); }
         RefreshEnergySaver();
