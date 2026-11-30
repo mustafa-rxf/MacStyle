@@ -313,7 +313,7 @@ internal static class DesktopMenu
         }
     }
 
-    static ContextMenu? prepared;
+    static ContextMenu? prepared, openMenu;
 
     static void Prepare(IntPtr view, Native.POINT pt)
     {
@@ -326,7 +326,17 @@ internal static class DesktopMenu
     {
         var menu = prepared;
         prepared = null;
-        if (menu != null) { Open(menu); return; }
+        if (menu != null)
+        {
+            // Önceki menü hâlâ açıksa önce kapansın; kapanırken fareyi bırakması yenisini de kapatmasın
+            if (openMenu is { IsOpen: true } old)
+            {
+                old.IsOpen = false;
+                Application.Current.Dispatcher.BeginInvoke(() => Open(menu), DispatcherPriority.Background);
+            }
+            else Open(menu);
+            return;
+        }
         // Bizim menü kurulamadı: sağ tıklamayı Windows'a geri ver (kendi menüsü açılsın)
         var down = new INPUT { type = 0, mi = new MOUSEINPUT { flags = 0x0008 /*RIGHTDOWN*/ } };
         var up = new INPUT { type = 0, mi = new MOUSEINPUT { flags = 0x0010 /*RIGHTUP*/ } };
@@ -377,6 +387,8 @@ internal static class DesktopMenu
 
     static void Open(ContextMenu menu)
     {
+        openMenu = menu;
+        menu.Closed += (_, _) => { if (openMenu == menu) openMenu = null; };
         try { menu.IsOpen = true; }
         catch (Exception ex) { App.Log(ex); Release(); }
     }

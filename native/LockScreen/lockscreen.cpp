@@ -183,7 +183,7 @@ void Walk(IDependencyObject* d, F&& visit, int depth = 0)
 }
 
 // Windows saati "11:30" diye değil, yön işaretleri (U+200E, U+202A...) ve "∶" (U+2236) ile yazar
-bool IsColon(wchar_t c) { return c == L':' || c == 0x2236 || c == 0xFF1A || c == L'.'; }
+bool IsColon(wchar_t c) { return c == L':' || c == 0x2236 || c == 0xFF1A; }
 bool IsMark(wchar_t c) { return c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069); }
 
 // Yön işaretleri atılmış saat metni
@@ -266,6 +266,7 @@ wchar_t g_lastText[256];
 double g_lastW, g_lastH;
 wchar_t g_lastClock[64];      // saatin son (Windows'un yazdığı) metni: değişince animasyon
 double g_clockX, g_clockY;    // saatin yerleştiği öteleme (animasyon buna göre)
+double g_targetTop, g_targetDateTop; // saatin ve tarihin ekrandaki hedef üst kenarı
 DWORD g_animStart;
 volatile LONG g_animating;    // iş parçacığı bu sürede kilit ekranını sık uyandırır
 const DWORD kAnimMs = 420;
@@ -480,9 +481,14 @@ void HideByPlace(IDependencyObject* d, IUIElement* rootUi, double W, double H, i
                 bool topRight = at.Y < H * 0.25 && at.X > W * 0.55;
                 if (bottom || topRight)
                 {
-                    wchar_t nm[64];
-                    Log(L"gizlendi: '%ls' %.0fx%.0f @ %.0f,%.0f", NameOf(d, nm, 64), w, h, at.X, at.Y);
-                    ui->put_Visibility(1 /*Collapsed*/);
+                    INT32 vis = 0;
+                    ui->get_Visibility(&vis);
+                    if (vis == 0)
+                    {
+                        wchar_t nm[64];
+                        Log(L"gizlendi: '%ls' %.0fx%.0f @ %.0f,%.0f", NameOf(d, nm, 64), w, h, at.X, at.Y);
+                        ui->put_Visibility(1 /*Collapsed*/);
+                    }
                     return;
                 }
             }
@@ -513,12 +519,14 @@ void Position(IUIElement* rootUi, double W, double H)
         dateH = sz.Height;
         g_dateMove->put_X(W / 2 - sz.Width / 2 - at.X);
         g_dateMove->put_Y(top - at.Y);
+        g_targetDateTop = top;
     }
     Point at = PositionOf(g_clock, rootUi);
     Size sz = DesiredOf(g_clock);
     double clockTop = top + dateH - sz.Height * (g_theme.vertical ? 0.05 : 0.12); // rakamların üst boşluğu kadar yukarı
     g_clockX = W / 2 - sz.Width / 2 - at.X;
     g_clockY = clockTop - at.Y;
+    g_targetTop = clockTop;
     Log(L"konum: ekran %.0fx%.0f, saat yeri %.0f,%.0f boyu %.0fx%.0f → kaydırma %.0f,%.0f; tarih yüksekliği %.0f",
         W, H, at.X, at.Y, sz.Width, sz.Height, g_clockX, g_clockY, dateH);
     g_clockMove->put_X(g_clockX);
@@ -673,7 +681,26 @@ void Apply()
         if (g_date) g_date->get_Text(&d.h);
         swprintf(text, 256, L"%ls|%ls", t.c(), g_date ? d.c() : L"");
     }
-    if (wcscmp(text, g_lastText) != 0 || W != g_lastW || H != g_lastH)
+    // Kilit ekranı sonradan öğe yükleyebilir (haberler) ve düzen değişince saatin kendi yeri kayar:
+    // saniyede bir yeniden gizle; saat/tarih hedefinden kaydıysa yeniden ortala
+    static DWORD lastSweep;
+    bool drift = false;
+    if (!g_animating && GetTickCount() - lastSweep > 1000)
+    {
+        lastSweep = GetTickCount();
+        HideByPlace(root.p, rootUi.p, W, H, 0);
+        Point at = PositionOf(g_clock, rootUi.p);
+        Size sz = DesiredOf(g_clock);
+        drift = std::fabs(at.Y - g_targetTop) > 2 || std::fabs(at.X + sz.Width / 2 - W / 2) > 2;
+        if (g_date && g_dateMove)
+        {
+            Point dat = PositionOf(g_date, rootUi.p);
+            Size dsz = DesiredOf(g_date);
+            drift = drift || std::fabs(dat.Y - g_targetDateTop) > 2 || std::fabs(dat.X + dsz.Width / 2 - W / 2) > 2;
+        }
+        if (drift) Log(L"saat kaydı (%.0f,%.0f): yeniden ortalanıyor", at.X, at.Y);
+    }
+    if (drift || wcscmp(text, g_lastText) != 0 || W != g_lastW || H != g_lastH)
     {
         wcsncpy(g_lastText, text, 255);
         g_lastW = W;
