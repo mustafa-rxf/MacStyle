@@ -38,11 +38,14 @@ HINSTANCE g_inst;
 bool g_allowed;                 // bu süreçte çalışabilir mi
 UINT g_msgAttach, g_msgDetach;  // MacStyle'ın tüm pencerelere gönderdiği mesajlar
 const UINT_PTR SubclassId = 0x4D435442; // 'MCTB'
-const wchar_t PropBar[] = L"MacStyle.TitleBar";
+// Sürüm numaralı: aynı uygulamada eski sürüm DLL hâlâ yüklüyse (farklı yapı) onun pencerelerine dokunulmaz
+const wchar_t PropBar[] = L"MacStyle.TitleBar.2";
+const wchar_t* const OldProps[] = {L"MacStyle.TitleBar"};
 const wchar_t PropSkip[] = L"MacStyle.TitleBar.Skip";
 const wchar_t AliveEvent[] = L"Local\\MacStyle.TitleBars.Alive";
 const wchar_t LightsClass[] = L"MacStyle.TitleBars.Lights";
 const wchar_t TitleClass[] = L"MacStyle.TitleBars.Title";
+const float ExtraHeight = 7;    // Mac başlık çubuğu Windows'unkinden biraz yüksek (DIP)
 
 ULONG_PTR g_gdiplus;
 bool g_classes;
@@ -59,7 +62,33 @@ struct Bar
     int caption = 0;            // başlık çubuğu yüksekliği (piksel)
     int drawnW = 0, drawnH = 0; // son çizildiği boyut: sadece taşındıysa yeniden çizilmez
     float drawnScale = 0;
+    bool drawnZoomed = false;
+    bool rounded = false;       // Windows 10: pencereye yuvarlak köşeli bölge verildi
+    int regionW = 0, regionH = 0;
 };
+
+// Windows 11 köşeleri kendisi yuvarlatır; Windows 10'da biz yuvarlatırız
+bool IsWindows11()
+{
+    static int cached = -1;
+    if (cached < 0)
+    {
+        typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW*);
+        OSVERSIONINFOW v{};
+        v.dwOSVersionInfoSize = sizeof(v);
+        auto fn = reinterpret_cast<RtlGetVersionFn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")));
+        cached = fn && fn(&v) == 0 && v.dwBuildNumber >= 22000 ? 1 : 0;
+    }
+    return cached == 1;
+}
+
+// Windows 10: görünen çerçeve, pencere dikdörtgeninin içinde (sol/sağ/alt kenarlarda görünmez boyutlandırma payı)
+int InvisibleBorder(HWND h)
+{
+    UINT dpi = GetDpiForWindow(h);
+    if (!dpi) dpi = 96;
+    return GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) - 1;
+}
 
 // ---------------------------------------------------------------- Hangi süreçler
 
@@ -119,14 +148,64 @@ bool IsExcludedProcess()
 bool Measure(Bar* b)
 {
     HWND h = b->target;
-    if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &b->frame, sizeof(RECT))))
-        GetWindowRect(h, &b->frame);
-    POINT client{0, 0};
-    if (!ClientToScreen(h, &client)) return false;
-    b->caption = client.y - b->frame.top;
     UINT dpi = GetDpiForWindow(h);
     b->scale = (dpi ? dpi : 96) / 96.0f;
+    if (b->rounded)
+    {
+        // Bölge verilince DWM çerçeve sınırlarını artık doğru vermez: kenar payından hesapla
+        RECT wr;
+        GetWindowRect(h, &wr);
+        int in = InvisibleBorder(h);
+        b->frame = RECT{wr.left + in, wr.top, wr.right - in, wr.bottom - in};
+    }
+    else if (FAILED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &b->frame, sizeof(RECT))))
+        GetWindowRect(h, &b->frame);
+    // Başlık çubuğunun altı: menüsü olan pencerede menünün üstü (menü örtülmesin), yoksa istemci alanının üstü
+    int bottom;
+    MENUBARINFO mbi{};
+    mbi.cbSize = sizeof(mbi);
+    if (GetMenu(h) && GetMenuBarInfo(h, OBJID_MENU, 0, &mbi) && mbi.rcBar.bottom > mbi.rcBar.top)
+        bottom = mbi.rcBar.top;
+    else
+    {
+        POINT client{0, 0};
+        if (!ClientToScreen(h, &client)) return false;
+        bottom = client.y;
+    }
+    b->caption = bottom - b->frame.top;
     return b->caption > 0;
+}
+
+// Pencere köşesi yarıçapı (piksel): Windows 11'in kendi köşesi 8, Windows 10'da macOS gibi 10
+float CornerRadius(const Bar* b)
+{
+    if (IsZoomed(b->target)) return 0;
+    if (IsWindows11()) return 8 * b->scale;
+    return b->rounded ? 10 * b->scale : 0;
+}
+
+// Windows 10: pencereye yuvarlak köşeli bölge ver (büyütülmüşken kaldır). Bölge verilince gölge kaybolur.
+void UpdateRegion(Bar* b)
+{
+    if (IsWindows11()) return;
+    HWND h = b->target;
+    bool want = !IsZoomed(h) && (GetWindowLongPtrW(h, GWL_STYLE) & WS_THICKFRAME);
+    RECT wr;
+    GetWindowRect(h, &wr);
+    int w = wr.right - wr.left, ht = wr.bottom - wr.top;
+    if (!want)
+    {
+        if (b->rounded) { b->rounded = false; b->regionW = b->regionH = 0; SetWindowRgn(h, nullptr, TRUE); }
+        return;
+    }
+    if (b->rounded && w == b->regionW && ht == b->regionH) return;
+    UINT dpi = GetDpiForWindow(h);
+    int in = InvisibleBorder(h), d = (int)(20 * (dpi ? dpi : 96) / 96.0f);
+    HRGN rgn = CreateRoundRectRgn(in, 0, w - in + 1, ht - in + 1, d, d);
+    if (!rgn) return;
+    // Önce kaydet: SetWindowRgn pencere konum mesajı gönderir ve buraya tekrar girilir
+    b->rounded = true; b->regionW = w; b->regionH = ht;
+    if (!SetWindowRgn(h, rgn, TRUE)) { DeleteObject(rgn); b->rounded = false; b->regionW = b->regionH = 0; }
 }
 
 // Standart başlık çubuğu yüksekliği (bu DPI'da); kendi başlığını çizen uygulamaları ayırt etmek için
@@ -260,19 +339,52 @@ void RenderLights(Bar* b)
     });
 }
 
+// Başlık çubuğu yüzeyi: macOS gri zemin (açık/koyu), alt ayırıcı çizgi, ortada başlık. Fareyi geçirir.
 void RenderTitle(Bar* b)
 {
     if (!b->title) return;
-    int lw = LightsWidth(b);
-    int fullW = b->frame.right - b->frame.left;
-    int w = fullW - 2 * lw, h = b->caption;
-    if (w < 40) { ShowWindow(b->title, SW_HIDE); return; }
+    int w = b->frame.right - b->frame.left, h = b->caption;
+    if (w < 60) { ShowWindow(b->title, SW_HIDE); return; }
     wchar_t text[512] = {};
     GetWindowTextW(b->target, text, 512);
     bool dark = IsDarkCaption(b->target);
-    float s = b->scale;
-    Present(b->title, b->frame.left + lw, b->frame.top, w, h, [&](Graphics& g)
+    float s = b->scale, r = CornerRadius(b);
+    int lw = LightsWidth(b);
+    Present(b->title, b->frame.left, b->frame.top, w, h, [&](Graphics& g)
     {
+        // Zemin: üstü yuvarlak köşeli
+        GraphicsPath path;
+        if (r > 0)
+        {
+            path.AddArc(0.0f, 0.0f, 2 * r, 2 * r, 180, 90);
+            path.AddArc(w - 2 * r, 0.0f, 2 * r, 2 * r, 270, 90);
+            path.AddLine((REAL)w, r, (REAL)w, (REAL)h);
+            path.AddLine((REAL)w, (REAL)h, 0.0f, (REAL)h);
+            path.CloseFigure();
+        }
+        else path.AddRectangle(RectF(0, 0, (REAL)w, (REAL)h));
+        Color top, bottom, line;
+        if (dark)
+        {
+            top = b->active ? Color(255, 0x3B, 0x3B, 0x3E) : Color(255, 0x2E, 0x2E, 0x31);
+            bottom = b->active ? Color(255, 0x32, 0x32, 0x35) : Color(255, 0x2E, 0x2E, 0x31);
+            line = Color(255, 0x1A, 0x1A, 0x1C);
+        }
+        else
+        {
+            top = b->active ? Color(255, 0xF5, 0xF5, 0xF7) : Color(255, 0xF6, 0xF6, 0xF6);
+            bottom = b->active ? Color(255, 0xE6, 0xE6, 0xE9) : Color(255, 0xF6, 0xF6, 0xF6);
+            line = b->active ? Color(255, 0xCB, 0xCB, 0xCE) : Color(255, 0xDD, 0xDD, 0xDF);
+        }
+        LinearGradientBrush fill(PointF(0, 0), PointF(0, (REAL)h + 1), top, bottom);
+        g.FillPath(&fill, &path);
+        // Üst kenarda ince parlak çizgi, altta ayırıcı
+        Pen shine(dark ? Color(40, 255, 255, 255) : Color(170, 255, 255, 255), 1.0f);
+        g.DrawLine(&shine, r, 0.5f, w - r, 0.5f);
+        SolidBrush sep(line);
+        g.FillRectangle(&sep, 0.0f, h - std::max(1.0f, s), (REAL)w, std::max(1.0f, s));
+
+        // Başlık (pencere ortasında; ışıklarla çakışmasın)
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
         BYTE alpha = b->active ? 225 : 120;
         SolidBrush br(dark ? Color(alpha, 255, 255, 255) : Color(alpha, 0x1D, 0x1D, 0x1F));
@@ -284,15 +396,18 @@ void RenderTitle(Bar* b)
         fmt.SetLineAlignment(StringAlignmentCenter);
         fmt.SetTrimming(StringTrimmingEllipsisCharacter);
         fmt.SetFormatFlags(StringFormatFlagsNoWrap);
-        RectF area(0, 0, (REAL)w, (REAL)h);
+        RectF area((REAL)lw, 0, (REAL)std::max(0, w - 2 * lw), (REAL)h - s);
         g.DrawString(text, -1, font, area, &fmt, &br);
     });
     ShowWindow(b->title, SW_SHOWNOACTIVATE);
+    // Işıklar başlık yüzeyinin hemen üstünde kalsın (başka pencerelerin üstüne çıkmadan)
+    SetWindowPos(b->title, b->lights, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 void Place(Bar* b, bool redraw = false)
 {
     HWND h = b->target;
+    if (IsWindowVisible(h) && !IsIconic(h)) UpdateRegion(b);
     bool show = IsWindowVisible(h) && !IsIconic(h) && Measure(b) && b->caption >= ExpectedCaption(h) * 0.6;
     if (!show)
     {
@@ -302,18 +417,19 @@ void Place(Bar* b, bool redraw = false)
         return;
     }
     int w = b->frame.right - b->frame.left;
-    if (!redraw && w == b->drawnW && b->caption == b->drawnH && b->scale == b->drawnScale && IsWindowVisible(b->lights))
+    bool zoomed = IsZoomed(h) != FALSE;
+    if (!redraw && w == b->drawnW && b->caption == b->drawnH && b->scale == b->drawnScale && zoomed == b->drawnZoomed && IsWindowVisible(b->lights))
     {
         // Sadece taşındı (sürükleme): yeniden çizmeden yerine koy
         const UINT f = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         SetWindowPos(b->lights, nullptr, b->frame.left, b->frame.top, 0, 0, f);
-        if (IsWindowVisible(b->title)) SetWindowPos(b->title, nullptr, b->frame.left + LightsWidth(b), b->frame.top, 0, 0, f);
+        if (IsWindowVisible(b->title)) SetWindowPos(b->title, nullptr, b->frame.left, b->frame.top, 0, 0, f);
         return;
     }
-    b->drawnW = w; b->drawnH = b->caption; b->drawnScale = b->scale;
+    b->drawnW = w; b->drawnH = b->caption; b->drawnScale = b->scale; b->drawnZoomed = zoomed;
     RenderLights(b);
     ShowWindow(b->lights, SW_SHOWNOACTIVATE);
-    RenderTitle(b);
+    RenderTitle(b); // başlık yüzeyini ışıkların altına yerleştirir
 }
 
 // ---------------------------------------------------------------- Pencereler
@@ -407,6 +523,29 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
         delete b; // sahipli pencereler (ışıklar, başlık) sahibiyle birlikte zaten yok edildi
         return DefSubclassProc(h, msg, wp, lp);
     }
+    case WM_NCCALCSIZE:
+    {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        // Menüsüz pencerede başlık çubuğunu biraz uzat (istemci alanı aşağı kayar)
+        if (wp && !GetMenu(h))
+        {
+            UINT dpi = GetDpiForWindow(h);
+            reinterpret_cast<NCCALCSIZE_PARAMS*>(lp)->rgrc[0].top += (LONG)(ExtraHeight * (dpi ? dpi : 96) / 96.0f);
+        }
+        return r;
+    }
+    case WM_NCHITTEST:
+    {
+        LRESULT r = DefSubclassProc(h, msg, wp, lp);
+        // Uzattığımız bant da başlık sayılsın (sürükleme, çift tıklayınca büyütme)
+        if (r == HTCLIENT || r == HTNOWHERE || r == HTBORDER || r == HTERROR)
+        {
+            POINT p{(short)LOWORD(lp), (short)HIWORD(lp)};
+            if (!GetMenu(h) && p.y >= b->frame.top && p.y < b->frame.top + b->caption && p.x >= b->frame.left && p.x < b->frame.right)
+                return HTCAPTION;
+        }
+        return r;
+    }
     case WM_WINDOWPOSCHANGED:
     case WM_SIZE:
     case WM_DPICHANGED:
@@ -462,6 +601,7 @@ LRESULT CALLBACK TargetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DW
 void Attach(HWND h)
 {
     if (GetPropW(h, PropBar) || GetPropW(h, PropSkip)) return;
+    for (auto old : OldProps) if (GetPropW(h, old)) return;
     if (GetAncestor(h, GA_ROOT) != h) return;
 
     LONG_PTR style = GetWindowLongPtrW(h, GWL_STYLE), ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
@@ -496,8 +636,8 @@ void Attach(HWND h)
     auto* b = new Bar(probe);
     b->active = GetForegroundWindow() == h;
     DWORD exStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    b->lights = CreateWindowExW(exStyle, LightsClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
     b->title = CreateWindowExW(exStyle | WS_EX_TRANSPARENT, TitleClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
+    b->lights = CreateWindowExW(exStyle, LightsClass, L"", WS_POPUP, 0, 0, 1, 1, h, nullptr, g_inst, nullptr);
     if (!b->lights || !b->title || !SetWindowSubclass(h, TargetProc, SubclassId, reinterpret_cast<DWORD_PTR>(b)))
     {
         if (b->lights) DestroyWindow(b->lights);
@@ -525,6 +665,7 @@ void Detach(Bar* b)
     RemovePropW(h, PropBar);
     if (b->lights) DestroyWindow(b->lights);
     if (b->title) DestroyWindow(b->title);
+    if (b->rounded) SetWindowRgn(h, nullptr, TRUE);
     if (b->removedStyle) SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | b->removedStyle);
     WTA_OPTIONS opt{0, WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON};
     SetWindowThemeAttribute(h, WTA_NONCLIENT, &opt, sizeof(opt));

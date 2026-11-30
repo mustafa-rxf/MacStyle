@@ -145,9 +145,12 @@ internal sealed class LaunchpadWindow : Window
         box.Child = boxGrid;
         content.Children.Add(box);
 
-        // Sayfalar: yan yana dizilir, kaydırılarak geçilir
+        // Sayfalar: yan yana dizilir, kaydırılarak geçilir. Şerit bir Canvas içinde: Grid'e doğrudan konursa
+        // WPF onu ilk sayfa genişliğinde kırpar ve diğer sayfalar boş görünür.
         strip.RenderTransform = stripMove;
-        pagesHost.Children.Add(strip);
+        var stripHost = new Canvas();
+        stripHost.Children.Add(strip);
+        pagesHost.Children.Add(stripHost);
         empty = new TextBlock
         {
             Text = "Sonuç yok", FontSize = 20, Opacity = 0.7, HorizontalAlignment = HorizontalAlignment.Center,
