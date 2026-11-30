@@ -5,7 +5,7 @@
 <h1 align="center">MacStyle</h1>
 
 <p align="center">
-  A native macOS-style desktop for Windows 11: menu bar, Dock, Control Center and Liquid Glass panels,
+  A native macOS-style desktop for Windows 10 and 11: menu bar, Dock, Control Center and Liquid Glass panels,
   built to use almost no battery.
 </p>
 
@@ -68,7 +68,7 @@ MacStyle is designed to sit at **0% CPU when idle**:
 2. Run it. It installs per-user, so no admin rights are needed. The .NET runtime is bundled.
 3. Optionally, choose to start MacStyle when you sign in.
 
-**Requirements:** Windows 11 (x64).
+**Requirements:** Windows 10 (version 1809 or later) or Windows 11, x64. On Windows 10 the panels use Segoe UI and Segoe MDL2 icons, since the Windows 11 fonts are missing.
 
 **Settings:** click the logo at the far left of the menu bar, then **MacStyle**. From there you can toggle:
 - Start at login
