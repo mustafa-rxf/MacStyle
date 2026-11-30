@@ -391,15 +391,29 @@ internal static class DesktopMenu
             // Kapanınca sadece kendi kabuk nesnelerini bırakır: menü açıkken başka yere sağ tıklanınca yeni menü
             // önce hazırlanır, eskisinin kapanışı yenisini silmesin
             var mine = cm;
-            menu.Closed += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(() => { if (current == mine) Release(); }, DispatcherPriority.Background);
+            menu.Closed += (_, _) => Dispatcher.CurrentDispatcher.BeginInvoke(() => { if (current == mine && !menu.IsOpen) Release(); }, DispatcherPriority.Background);
             menu.Opened += (_, _) =>
             {
-                // Klavye (ok tuşları, Esc) çalışsın: menü öne gelsin
-                if (PresentationSource.FromVisual(menu) is HwndSource src) Native.ForceForeground(src.Handle);
+                // Klavye (ok tuşları, Esc) çalışsın: menü öne gelsin. Sahte Alt tuşu kullanılmaz (Native.ForceForeground):
+                // Alt basışı açılan menüyü hemen kapatıyordu (masaüstüne sol tık yapılmamışsa izin alınamayıp Alt'a düşüyordu)
+                if (PresentationSource.FromVisual(menu) is HwndSource src) Foreground(src.Handle);
             };
             return menu;
         }
         catch (Exception ex) { App.Log(ex); Release(); return null; }
+    }
+
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool attach);
+
+    static void Foreground(IntPtr h)
+    {
+        var fg = Native.GetForegroundWindow();
+        if (fg == h) return;
+        uint me = GetCurrentThreadId();
+        uint other = fg != IntPtr.Zero ? Native.GetWindowThreadProcessId(fg, out _) : 0;
+        bool attached = other != 0 && other != me && AttachThreadInput(me, other, true);
+        try { Native.SetForegroundWindow(h); }
+        finally { if (attached) AttachThreadInput(me, other, false); }
     }
 
     static void Open(ContextMenu menu)
