@@ -381,13 +381,18 @@ internal sealed class LaunchpadWindow : Window
     static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
 
     // ---------------------------------------------------------------- Dock simgesi
-    /// <summary>Dock'taki Launchpad simgesi: koyu yuvarlak kare üstünde renkli 3×3 ızgara (vektör, her boyutta net).</summary>
+    /// <summary>
+    /// Dock'taki Launchpad simgesi: açık renkli yuvarlak kare üstünde renkli 3×3 ızgara (vektör, her boyutta net).
+    /// Diğer uygulama simgeleri gibi kenarlarda boşluk bırakır.
+    /// </summary>
     public static ImageSource DockIcon()
     {
         var g = new DrawingGroup();
-        var bg = new LinearGradientBrush(Color.FromRgb(0x6B, 0x6E, 0x7A), Color.FromRgb(0x2B, 0x2D, 0x35), 90);
-        g.Children.Add(new GeometryDrawing(bg, new Pen(new SolidColorBrush(Color.FromArgb(0x50, 0xFF, 0xFF, 0xFF)), 1.5),
-            new RectangleGeometry(new Rect(4, 4, 92, 92), 22, 22)));
+        // Görünmez çerçeve: DrawingImage'in boyutu içeriğe göre kırpılmasın (kenar boşluğu korunur)
+        g.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 100, 100))));
+        var bg = new LinearGradientBrush(Color.FromRgb(0xFB, 0xFB, 0xFD), Color.FromRgb(0xD6, 0xD7, 0xDE), 90);
+        g.Children.Add(new GeometryDrawing(bg, new Pen(new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)), 1),
+            new RectangleGeometry(new Rect(9, 9, 82, 82), 19, 19)));
         Color[] colors =
         {
             Color.FromRgb(0xFF, 0x45, 0x3A), Color.FromRgb(0xFF, 0x9F, 0x0A), Color.FromRgb(0xFF, 0xD6, 0x0A),
@@ -397,7 +402,7 @@ internal sealed class LaunchpadWindow : Window
         for (int r = 0; r < 3; r++)
             for (int c = 0; c < 3; c++)
                 g.Children.Add(new GeometryDrawing(new SolidColorBrush(colors[r * 3 + c]), null,
-                    new RectangleGeometry(new Rect(22 + c * 20, 22 + r * 20, 16, 16), 4.5, 4.5)));
+                    new RectangleGeometry(new Rect(25 + c * 18, 25 + r * 18, 14, 14), 4, 4)));
         var img = new DrawingImage(g);
         img.Freeze();
         return img;

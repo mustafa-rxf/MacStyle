@@ -18,11 +18,13 @@ internal static class IconLoader
         string key = id + "|" + px;
         if (cache.TryGetValue(key, out var img)) return img;
 
-        string disk = DiskName(key, exe ?? launch);
+        bool packaged = id.StartsWith("aumid:");
+        // "|u2": Store uygulamalarının eski (mavi plakalı) disk önbelleği kullanılmasın
+        string disk = DiskName(packaged ? key + "|u2" : key, exe ?? launch);
         img = LoadDisk(disk);
         if (img != null) { cache[key] = img; return img; }
 
-        if (id.StartsWith("aumid:")) img = FromShell(@"shell:AppsFolder\" + id[6..], px);
+        if (packaged) img = FromPackage(id[6..], px) ?? FromShell(@"shell:AppsFolder\" + id[6..], px);
         if (img == null && exe != null) img = FromShell(exe, px);
         if (img == null && launch != null && File.Exists(launch)) img = FromShell(launch, px);
         if (img != null) SaveDisk(disk, img);
@@ -129,6 +131,54 @@ internal static class IconLoader
                 return s;
             }
             finally { Marshal.ReleaseComObject(item); }
+        }
+        catch { return null; }
+    }
+
+    static Windows.Management.Deployment.PackageManager? packages;
+
+    /// <summary>
+    /// Store uygulamasının plakasız simgesi. Windows'un kabuktan verdiği simge çoğu zaman uygulamanın
+    /// renkli (ör. mavi) kare plakasının üstünde küçük bir logodur; paketin içindeki
+    /// "targetsize-NN_altform-unplated" dosyaları ise Başlat menüsündeki gibi zeminsiz, tam boy simgedir.
+    /// </summary>
+    static ImageSource? FromPackage(string aumid, int px)
+    {
+        int bang = aumid.IndexOf('!');
+        if (bang <= 0) return null; // paketli olmayan AUMID (ör. tarayıcı uygulaması)
+        string family = aumid[..bang], appId = aumid[(bang + 1)..];
+        try
+        {
+            packages ??= new Windows.Management.Deployment.PackageManager();
+            var pkg = packages.FindPackagesForUser("", family).FirstOrDefault();
+            if (pkg == null) return null;
+            string root = pkg.InstalledLocation.Path;
+            var doc = System.Xml.Linq.XDocument.Load(Path.Combine(root, "AppxManifest.xml"));
+            var app = doc.Descendants().FirstOrDefault(e => e.Name.LocalName == "Application" && (string?)e.Attribute("Id") == appId);
+            var visual = app?.Descendants().FirstOrDefault(e => e.Name.LocalName == "VisualElements");
+            string? logo = (string?)visual?.Attribute("Square44x44Logo");
+            if (string.IsNullOrEmpty(logo)) return null;
+
+            string full = Path.Combine(root, logo);
+            string dir = Path.GetDirectoryName(full)!, stem = Path.GetFileNameWithoutExtension(full), ext = Path.GetExtension(full);
+            if (!Directory.Exists(dir)) return null;
+            // Koyu Dock'ta "unplated" (açık renkli), yoksa "lightunplated"; en küçük yeterli boyut
+            string? best = null; int bestRank = int.MaxValue;
+            foreach (var f in Directory.EnumerateFiles(dir, stem + ".*" + ext, SearchOption.AllDirectories))
+            {
+                string n = Path.GetFileNameWithoutExtension(f).ToLowerInvariant();
+                if (n.Contains("contrast-")) continue;
+                bool light = n.Contains("altform-lightunplated");
+                if (!light && !n.Contains("altform-unplated")) continue;
+                int i = n.IndexOf("targetsize-", StringComparison.Ordinal);
+                if (i < 0) continue;
+                int j = i + 11, size = 0;
+                while (j < n.Length && char.IsDigit(n[j])) size = size * 10 + (n[j++] - '0');
+                if (size == 0) continue;
+                int rank = (light ? 100000 : 0) + (size >= px ? size : 50000 - size);
+                if (rank < bestRank) { bestRank = rank; best = f; }
+            }
+            return best != null ? FromImageFile(best, px) : null;
         }
         catch { return null; }
     }
