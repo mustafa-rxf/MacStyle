@@ -61,6 +61,8 @@ internal static class MenuGlass
         int on = 1, off = 0;
         // Menü penceresi ekrandan anlık çekilir: kopyada kendisi görünmesin
         Native.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref on, 4);
+        var dock = DockWindow.Instance;
+        bool dockHidden = dock?.HideFromCapture(true) ?? false;
         DwmFlush();
         Backdrop? bd;
         try
@@ -68,7 +70,11 @@ internal static class MenuGlass
             const int m = 24; // kenarda kırılma: biraz dışını da kopyala
             bd = Backdrop.Capture((int)tl.X - m, (int)tl.Y - m, (int)(br.X - tl.X) + 2 * m, (int)(br.Y - tl.Y) + 2 * m, Backdrop.Tone.Auto, 3);
         }
-        finally { Native.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref off, 4); }
+        finally
+        {
+            Native.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref off, 4);
+            if (dockHidden) dock!.HideFromCapture(false);
+        }
         if (bd != null) surface.Background = bd.BrushFor(surface);
     }
 

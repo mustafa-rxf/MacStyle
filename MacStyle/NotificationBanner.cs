@@ -26,6 +26,10 @@ internal sealed class NotificationBanner : Window
     readonly Border close;
     Backdrop? backdrop;
     bool leaving;
+    // Arkadaki pencere değişince (ör. o sırada bir uygulama açıldı) cam yeniden çekilir: hemen ve uygulama
+    // çizimini bitirsin diye biraz sonra. Ekran kopyası katmanlı pencereleri (balonun kendisini) içermez.
+    readonly DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    int glassStep;
 
     public static void Show(NotificationItem n)
     {
@@ -139,6 +143,14 @@ internal sealed class NotificationBanner : Window
             Dismiss();
         };
         life.Tick += (_, _) => Dismiss();
+        glassRefresh.Tick += (_, _) =>
+        {
+            if (++glassStep >= 3) glassRefresh.Stop(); else glassRefresh.Interval = TimeSpan.FromMilliseconds(glassStep == 1 ? 400 : 900);
+            if (!leaving) CaptureGlass();
+        };
+        Action<IntPtr> onForeground = _ => RefreshGlassSoon();
+        App.Foreground.Changed += onForeground;
+        Closed += (_, _) => { App.Foreground.Changed -= onForeground; glassRefresh.Stop(); };
 
         SourceInitialized += (_, _) =>
         {
@@ -148,6 +160,7 @@ internal sealed class NotificationBanner : Window
         Loaded += (_, _) =>
         {
             CaptureGlass();
+            RefreshGlassSoon(); // bildirim bir uygulama açılırken geldiyse açılan pencere birazdan çizilir
             var d = TimeSpan.FromMilliseconds(420);
             slide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, d) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             root.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(220)));
@@ -162,12 +175,30 @@ internal sealed class NotificationBanner : Window
         bool on = App.UseTranslucency;
         if (on)
         {
-            int m = (int)(30 * s);
-            backdrop = Backdrop.Capture((int)(Left * s) - m, (int)(Top * s) - m, (int)(ActualWidth * s) + 2 * m, (int)(Math.Max(ActualHeight, 120) * s) + 2 * m);
+            // Balon ekrandayken yeniden çekilirse kopyada kendisi olmasın (yoksa cam kendi üstüne binip parlıyor)
+            var hwnd = new WindowInteropHelper(this).Handle;
+            bool exclude = hwnd != IntPtr.Zero && root.Opacity > 0.01;
+            if (exclude && !SetWindowDisplayAffinity(hwnd, 0x11 /*WDA_EXCLUDEFROMCAPTURE*/)) return; // eski Windows: tazeleme yok
+            if (exclude) DwmFlush();
+            try
+            {
+                int m = (int)(30 * s);
+                backdrop = Backdrop.Capture((int)(Left * s) - m, (int)(Top * s) - m, (int)(ActualWidth * s) + 2 * m, (int)(Math.Max(ActualHeight, 120) * s) + 2 * m);
+            }
+            finally { if (exclude) SetWindowDisplayAffinity(hwnd, 0); }
         }
         GlassPalette.Apply(this, backdrop?.IsDark ?? true, on && backdrop != null);
         if (on && backdrop != null) surface.Background = backdrop.BrushFor(surface);
         else surface.SetResourceReference(Border.BackgroundProperty, "PanelTint");
+    }
+
+    void RefreshGlassSoon()
+    {
+        if (!App.UseTranslucency || leaving) return;
+        glassStep = 0;
+        glassRefresh.Stop();
+        glassRefresh.Interval = TimeSpan.FromMilliseconds(120);
+        glassRefresh.Start();
     }
 
     void Dismiss()
@@ -183,6 +214,9 @@ internal sealed class NotificationBanner : Window
         slide.BeginAnimation(TranslateTransform.XProperty, a);
         root.BeginAnimation(OpacityProperty, new DoubleAnimation(0, d));
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
 
     static void Fade(UIElement e, double to) => e.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(140)));
 

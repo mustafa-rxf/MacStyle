@@ -515,6 +515,17 @@ public partial class DockWindow : Window
     }
 
     const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
+
+    /// <summary>
+    /// Dock'un üstünde açılan menülerin camı hesaplanırken Dock kopyada görünmesin: yoksa camın kırılan alt kenarı
+    /// hemen alttaki simgeyi (ör. mavi VS Code simgesi) çekip menünün altında renkli bir çizgi yapıyor.
+    /// Ekranda hiçbir şey değişmez, sadece ekran kopyasından çıkar.
+    /// </summary>
+    internal bool HideFromCapture(bool hide)
+    {
+        if (hwnd == IntPtr.Zero || !IsVisible) return false;
+        return SetWindowDisplayAffinity(hwnd, hide ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE) && hide;
+    }
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
     DispatcherTimer? wallpaperTimer;
