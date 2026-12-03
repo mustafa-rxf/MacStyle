@@ -94,10 +94,10 @@ internal sealed class NowPlayingView : Grid
         Grid.SetRow(lyricsArea, 1);
         linesPanel.RenderTransform = scroll;
         lyricsHost.Children.Add(linesPanel);
-        // Üst ve alt kenarda yumuşak solma
+        // Üst ve alt kenarda hafif solma (dar bant, tamamen kaybolmaz: kenardaki satırlar da okunur)
         lyricsHost.OpacityMask = new LinearGradientBrush(new GradientStopCollection
         {
-            new(Colors.Transparent, 0), new(Colors.Black, 0.12), new(Colors.Black, 0.78), new(Colors.Transparent, 1),
+            new(Color.FromArgb(0x40, 0, 0, 0), 0), new(Colors.Black, 0.07), new(Colors.Black, 0.9), new(Color.FromArgb(0x40, 0, 0, 0), 1),
         }, new Point(0, 0), new Point(0, 1));
         lyricsHost.SizeChanged += (_, _) => { linesPanel.Width = lyricsHost.ActualWidth; ScrollToCurrent(false); };
         lyricsArea.Children.Add(lyricsHost);
@@ -498,7 +498,7 @@ internal sealed class NowPlayingView : Grid
             var t = Text(text.Length == 0 ? "♪" : text, synced ? 19 : 15, synced ? FontWeights.Bold : FontWeights.SemiBold);
             t.TextWrapping = TextWrapping.Wrap;
             t.Margin = new Thickness(0, 0, 0, synced ? 10 : 6);
-            t.Opacity = synced ? 0.3 : 0.85;
+            t.Opacity = synced ? 0.5 : 0.9;
             linesPanel.Children.Add(t);
         }
         message.Text = note ?? "";
@@ -517,7 +517,8 @@ internal sealed class NowPlayingView : Grid
         var now = Now + TimeSpan.FromMilliseconds(150); // satır, sesle aynı anda değişsin
         int idx = -1;
         for (int i = 0; i < lines.Count && lines[i].At <= now; i++) idx = i;
-        if (idx != current) SetCurrent(idx);
+        // Şarkının girişinde (ilk söz gelmeden) her şey sönük kalmasın: ilk satır baştan parlak görünür
+        if (Math.Max(0, idx) != current) SetCurrent(Math.Max(0, idx));
         if (playing && idx + 1 < lines.Count)
         {
             var wait = TimeSpan.FromTicks((long)((lines[idx + 1].At - now).Ticks / rate));
@@ -530,7 +531,7 @@ internal sealed class NowPlayingView : Grid
     {
         var dur = TimeSpan.FromMilliseconds(260);
         if (current >= 0 && current < linesPanel.Children.Count)
-            linesPanel.Children[current].BeginAnimation(OpacityProperty, new DoubleAnimation(0.3, dur));
+            linesPanel.Children[current].BeginAnimation(OpacityProperty, new DoubleAnimation(0.5, dur));
         current = idx;
         if (current >= 0 && current < linesPanel.Children.Count)
             linesPanel.Children[current].BeginAnimation(OpacityProperty, new DoubleAnimation(1, dur));

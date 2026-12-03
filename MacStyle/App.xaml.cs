@@ -19,6 +19,29 @@ public partial class App : Application
     static readonly System.Diagnostics.Stopwatch perfClock = System.Diagnostics.Stopwatch.StartNew();
     /// <summary>Geliştirme: MACSTYLE_PERF ortam değişkeni varsa süre ölçümlerini yazar.</summary>
     public static readonly bool PerfOn = Environment.GetEnvironmentVariable("MACSTYLE_PERF") != null;
+    /// <summary>Geliştirme (MACSTYLE_PERF): arayüz iş parçacığında 8 ms'den uzun süren her işi kaydeder.</summary>
+    static void WatchSlowOperations()
+    {
+        var started = new Dictionary<System.Windows.Threading.DispatcherOperation, long>();
+        var hooks = Current.Dispatcher.Hooks;
+        hooks.OperationStarted += (_, e) => started[e.Operation] = System.Diagnostics.Stopwatch.GetTimestamp();
+        hooks.OperationCompleted += (_, e) =>
+        {
+            if (!started.Remove(e.Operation, out long t0)) return;
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            if (ms < 8) return;
+            const System.Reflection.BindingFlags F = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            var m = e.Operation.GetType().GetField("_method", F)?.GetValue(e.Operation) as Delegate;
+            string what = $"{m?.Method.DeclaringType?.Name}.{m?.Method.Name}";
+            // Zamanlayıcı: hangi Tick işleyicisi?
+            if (e.Operation.GetType().GetField("_args", F)?.GetValue(e.Operation) is System.Windows.Threading.DispatcherTimer timer
+                && typeof(System.Windows.Threading.DispatcherTimer).GetField("Tick", F)?.GetValue(timer) is Delegate tick)
+                what = "timer " + timer.Interval.TotalMilliseconds + "ms → " + string.Join(", ", tick.GetInvocationList().Select(d => $"{d.Method.DeclaringType?.FullName}.{d.Method.Name}"));
+            Perf($"YAVAŞ {ms:F0}ms {e.Operation.Priority} {what}");
+        };
+        hooks.OperationAborted += (_, e) => started.Remove(e.Operation);
+    }
+
     public static void Perf(string what)
     {
         if (!PerfOn) return;
@@ -229,6 +252,7 @@ public partial class App : Application
                 m.Closed += closed;
             }));
         MenuGlass.Register(); // sağ tık menüleri Liquid Glass
+        if (PerfOn) WatchSlowOperations();
         DebugStats.Start();
         if (PerfOn) { using var pr = System.Diagnostics.Process.GetCurrentProcess(); Perf($"mem start: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB"); }
         RefreshEnergySaver();

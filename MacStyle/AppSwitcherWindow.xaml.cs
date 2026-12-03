@@ -101,29 +101,60 @@ internal static class AppSwitcher
     const int VK_TAB = 0x09, VK_SHIFT = 0x10, VK_MENU = 0x12, VK_LMENU = 0xA4, VK_RMENU = 0xA5, VK_ESCAPE = 0x1B,
               VK_LEFT = 0x25, VK_RIGHT = 0x27;
 
-    static IntPtr hook;
     static LowLevelKeyboardProc? proc; // GC'ye karşı tutulur
+    static Thread? thread;
+    static uint threadId;
+    static System.Windows.Threading.Dispatcher? ui;
+    static volatile bool switching; // kanca iş parçacığının bildiği durum: Alt+Tab sürüyor mu
     static List<AppWindowGroup>? apps;
     static int index;
     static AppSwitcherWindow? window;
     static System.Windows.Threading.DispatcherTimer? showTimer;
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint min, uint max);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostThreadMessage(uint thread, uint msg, IntPtr w, IntPtr l);
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam, lParam; public uint time; public int x, y; }
+
+    /// <summary>
+    /// Klavye kancası kendi iş parçacığında çalışır. Windows her tuş basışında kancanın dönmesini bekler; kanca
+    /// arayüz iş parçacığında olsaydı MacStyle bir an meşgulken (animasyon, cam hesaplama) bilgisayardaki bütün
+    /// klavye girişi gecikirdi. Burada her tuş anında karar verilir, işler arayüze gönderilir.
+    /// </summary>
     public static void Start()
     {
-        if (hook != IntPtr.Zero) return;
-        proc = Hook;
-        hook = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
-        if (hook == IntPtr.Zero) App.Log(new Exception("Klavye kancası kurulamadı"));
+        if (thread != null) return;
+        ui = Application.Current.Dispatcher;
+        proc ??= Hook;
+        thread = new Thread(() =>
+        {
+            threadId = GetCurrentThreadId();
+            var h = SetWindowsHookEx(WH_KEYBOARD_LL, proc, GetModuleHandle(null), 0);
+            if (h == IntPtr.Zero) App.Log(new Exception("Klavye kancası kurulamadı"));
+            while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
+            if (h != IntPtr.Zero) UnhookWindowsHookEx(h);
+        }) { IsBackground = true, Name = "Alt+Tab klavye" };
+        thread.Start();
     }
 
     public static void Stop()
     {
-        if (hook != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = IntPtr.Zero; }
+        if (thread != null)
+        {
+            PostThreadMessage(threadId, 0x0012 /*WM_QUIT*/, IntPtr.Zero, IntPtr.Zero);
+            thread.Join(1000);
+            thread = null;
+        }
+        switching = false;
         Cancel();
     }
 
     static bool Active => apps != null;
 
+    static void Post(Action a) => ui?.BeginInvoke(a, System.Windows.Threading.DispatcherPriority.Send);
+
+    // Kanca iş parçacığında: hızlı olmalı, arayüze dokunmaz
     static IntPtr Hook(int code, IntPtr wParam, IntPtr lParam)
     {
         if (code >= 0)
@@ -138,31 +169,42 @@ internal static class AppSwitcher
                     if (k.vkCode == VK_TAB && down && (k.flags & LLKHF_ALTDOWN) != 0)
                     {
                         bool back = GetAsyncKeyState(VK_SHIFT) < 0;
-                        if (!Active) Begin(back); else Step(back ? -1 : 1);
+                        if (!switching)
+                        {
+                            switching = true;
+                            // Alt bırakılınca ön plandaki uygulamanın menüsü açılmasın: anlamsız bir tuş gönder.
+                            keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+                            keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                            Post(() => Begin(back));
+                        }
+                        else Post(() => Step(back ? -1 : 1));
                         return (IntPtr)1; // Windows'un Alt+Tab'ı açılmasın
                     }
-                    if (Active)
+                    if (switching)
                     {
-                        if (up && k.vkCode is VK_MENU or VK_LMENU or VK_RMENU) { Commit(); }
-                        else if (down && k.vkCode == VK_ESCAPE) { Cancel(); return (IntPtr)1; }
-                        else if (down && k.vkCode == VK_RIGHT) { Step(1); return (IntPtr)1; }
-                        else if (down && k.vkCode == VK_LEFT) { Step(-1); return (IntPtr)1; }
+                        if (up && k.vkCode is VK_MENU or VK_LMENU or VK_RMENU)
+                        {
+                            switching = false;
+                            // Eşzamanlı: Alt henüz bırakılırken geçilir (Windows öne getirmeye bu sırada izin veriyor)
+                            ui?.Invoke(Commit, System.Windows.Threading.DispatcherPriority.Send, System.Threading.CancellationToken.None, TimeSpan.FromMilliseconds(250));
+                        }
+                        else if (down && k.vkCode == VK_ESCAPE) { switching = false; Post(Cancel); return (IntPtr)1; }
+                        else if (down && k.vkCode == VK_RIGHT) { Post(() => Step(1)); return (IntPtr)1; }
+                        else if (down && k.vkCode == VK_LEFT) { Post(() => Step(-1)); return (IntPtr)1; }
                     }
                 }
             }
-            catch (Exception ex) { App.Log(ex); Cancel(); }
+            catch (Exception ex) { App.Log(ex); switching = false; Post(Cancel); }
         }
-        return CallNextHookEx(hook, code, wParam, lParam);
+        return CallNextHookEx(IntPtr.Zero, code, wParam, lParam);
     }
 
     static void Begin(bool back)
     {
+        // Sıra korunur (hepsi aynı öncelikte kuyrukta): hızlı Alt+Tab'da önce Begin, sonra Commit çalışır
         var list = WindowTracker.Enumerate(); // pencere sırasına göre: en son kullanılan önde
         if (list.Count == 0) return;
         apps = list;
-        // Alt bırakılınca ön plandaki uygulamanın menüsü açılmasın: anlamsız bir tuş gönder.
-        keybd_event(0xE8, 0, 0, UIntPtr.Zero);
-        keybd_event(0xE8, 0, 2, UIntPtr.Zero);
 
         index = list.Count > 1 ? (back ? list.Count - 1 : 1) : 0;
         // Hızlı Alt+Tab'da panel görünmesin; Alt basılı tutulursa kısa süre sonra açılsın.
@@ -176,8 +218,10 @@ internal static class AppSwitcher
     {
         showTimer!.Stop();
         if (!Active || window != null) return;
-        window = new AppSwitcherWindow(apps!, index);
-        window.Show();
+        var w = new AppSwitcherWindow(apps!, index);
+        window = w;
+        try { w.Show(); }
+        catch (ObjectDisposedException) { if (window == w) window = null; } // gösterilirken Alt bırakıldı (pencere kapandı)
     }
 
     static void Step(int dir)

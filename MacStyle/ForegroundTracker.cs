@@ -36,7 +36,14 @@ internal sealed class ForegroundTracker
     {
         if (hwnd == IntPtr.Zero || WindowTracker.IsOwn(hwnd)) return;
         LastExternal = hwnd;
-        Changed?.Invoke(hwnd);
+        if (!App.PerfOn) { Changed?.Invoke(hwnd); return; }
+        foreach (Action<IntPtr> d in Changed?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            d(hwnd);
+            double ms = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            if (ms >= 4) App.Perf($"YAVAŞ {ms:F0}ms öndeki pencere → {d.Method.DeclaringType?.Name}.{d.Method.Name}");
+        }
     }
 
     /// <summary>Şu an öndeki (bizim olmayan) pencere.</summary>

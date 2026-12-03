@@ -89,9 +89,9 @@ public partial class DockWindow : Window
         desktopCheck.Tick += (_, _) => DesktopCheckTick();
         glassRefresh.Tick += (_, _) =>
         {
-            // Dock görünürken arkası değişti: camı yeniden çek (ekran kopyası katmanlı pencereleri, yani
-            // Dock'un kendisini içermez). Uygulama çizimini bitirsin diye iki kez: hemen ve biraz sonra.
-            if (++glassStep >= 2) glassRefresh.Stop(); else glassRefresh.Interval = TimeSpan.FromMilliseconds(450);
+            // Dock görünürken arkası değişti: camı yeniden çek. Ekran kopyası ekran kartını kısa süre bekletir;
+            // pencere açılırken/geçerken bunu yapmamak için olaylar durulunca (son olaydan 400 ms sonra) bir kez çekilir.
+            glassRefresh.Stop();
             if (revealTarget > 0 && !fadeHide && IsVisible) CaptureBackdrop();
         };
         MouseEnter += (_, _) => hideDelay.Stop();
@@ -196,14 +196,11 @@ public partial class DockWindow : Window
         if (++desktopCheckStep < 3) { desktopCheck.Interval = TimeSpan.FromMilliseconds(400); desktopCheck.Start(); }
     }
 
-    readonly DispatcherTimer glassRefresh = new() { Interval = TimeSpan.FromMilliseconds(120) };
-    int glassStep;
+    readonly DispatcherTimer glassRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
     void RefreshGlassSoon()
     {
         if (revealTarget <= 0 || !App.UseTranslucency) return;
-        glassStep = 0;
-        glassRefresh.Stop();
-        glassRefresh.Interval = TimeSpan.FromMilliseconds(120);
+        glassRefresh.Stop(); // her yeni olay bekleme süresini baştan başlatır: art arda olaylar tek kopya
         glassRefresh.Start();
     }
 
@@ -274,6 +271,7 @@ public partial class DockWindow : Window
 
     void AnimateTo(double target, bool fast = false)
     {
+        if (target <= 0) DockLabel.HideNow();
         if (target > 0 && fadeHide) { fadeHide = false; SetFade(1); }
         // Gizliyken açılıyor: arkasını şimdi (Dock ekranda değilken) kopyala
         if (target > 0 && reveal < 0.001 && revealTarget < 0.001) CaptureBackdrop();
@@ -430,6 +428,7 @@ public partial class DockWindow : Window
     {
         openMenus++;
         hideDelay.Stop();
+        DockLabel.HideNow();
         menu.Closed += (_, _) => { openMenus--; ScheduleHide(); };
     }
 
@@ -464,6 +463,7 @@ public partial class DockWindow : Window
         ApplyBackdrop();
         Place();
         App.Perf("dock placed");
+        Dispatcher.BeginInvoke(DockLabel.Prewarm, DispatcherPriority.ApplicationIdle);
         // Açılışta kısa bir süre görünsün, sonra gizlensin.
         ScheduleHide();
         hideDelay.Interval = TimeSpan.FromMilliseconds(1500);
@@ -501,6 +501,13 @@ public partial class DockWindow : Window
     void CaptureBackdrop()
     {
         if (!App.UseTranslucency || lastWidthPx <= 0) return;
+        long perf0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { CaptureBackdropCore(); }
+        finally { if (App.PerfOn) App.Perf($"dock cam {System.Diagnostics.Stopwatch.GetElapsedTime(perf0).TotalMilliseconds:F0}ms (görünür={IsVisible})"); }
+    }
+
+    void CaptureBackdropCore()
+    {
         int m = (int)(30 * ShellWindow.Scale(this));
         // Ekran kopyası saydam pencereleri de içerir: Dock ekrandayken kendi camını da çeker, her yenilemede
         // cam üst üste biner ve parlar. Çekim süresince Dock'u ekran görüntülerinden hariç tut (ekranda görünmeye
@@ -611,6 +618,16 @@ public partial class DockWindow : Window
 
     // ---------------------------------------------------------------- Mesajlar (olay tabanlı, polling yok)
     IntPtr WndProc(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (!App.PerfOn || msg != shellHookMsg) return WndProcCore(h, msg, wParam, lParam, ref handled);
+        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        var r = WndProcCore(h, msg, wParam, lParam, ref handled);
+        double ms = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+        App.Perf($"{(ms >= 4 ? "YAVAŞ " : "")}{ms:F0}ms dock shellhook {(int)wParam & 0x7FFF}");
+        return r;
+    }
+
+    IntPtr WndProcCore(IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (DebugStats.Enabled) DebugStats.Hit(msg == shellHookMsg ? $"dock shellhook {(int)wParam}" : $"dock msg 0x{msg:X}");
         if (appBar != null && appBar.HandleMessage(msg, wParam, lParam)) { handled = true; return IntPtr.Zero; }
@@ -817,6 +834,7 @@ public partial class DockWindow : Window
     // ---------------------------------------------------------------- Etkileşim
     void Item_Click(object sender, RoutedEventArgs e)
     {
+        DockLabel.HideNow();
         var item = ItemOf(sender);
         if (item == null) return;
         try
@@ -891,7 +909,11 @@ public partial class DockWindow : Window
         catch (Exception ex) { App.Log(ex); }
     }
 
-    void Item_MouseEnter(object sender, MouseEventArgs e) { }
+    // Uygulama adı etiketi (WPF ToolTip yerine: her gösterimde pencere oluşturup arayüzü dondurmuyor)
+    void Item_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement el && openMenus == 0) DockLabel.Hover(el, ItemOf(sender)?.Name);
+    }
 
     bool magnified;
 
@@ -939,7 +961,7 @@ public partial class DockWindow : Window
         move.X = offsetX;
     }
 
-    void Item_MouseLeave(object sender, MouseEventArgs e) { } // sıfırlama Dock'tan çıkınca yapılır
+    void Item_MouseLeave(object sender, MouseEventArgs e) { if (sender is FrameworkElement el) DockLabel.Leave(el); } // sıfırlama Dock'tan çıkınca yapılır
 
     List<Button> AllButtons()
     {
@@ -1046,6 +1068,7 @@ public partial class DockWindow : Window
 
     void Item_RightClick(object sender, MouseButtonEventArgs e)
     {
+        DockLabel.HideNow();
         var item = ItemOf(sender);
         if (item == null) return;
         e.Handled = true;

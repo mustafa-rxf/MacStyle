@@ -24,9 +24,7 @@
         <DataTemplate x:Key="DockItemTemplate" DataType="{x:Type local:DockItem}">
             <Button Style="{StaticResource DockButton}" Click="Item_Click"
                     PreviewMouseRightButtonUp="Item_RightClick" PreviewMouseDown="Item_MouseDown"
-                    MouseEnter="Item_MouseEnter" MouseLeave="Item_MouseLeave"
-                    ToolTip="{Binding Name}" ToolTipService.Placement="Top" ToolTipService.VerticalOffset="-4"
-                    ToolTipService.InitialShowDelay="120" ToolTipService.ShowOnDisabled="True">
+                    MouseEnter="Item_MouseEnter" MouseLeave="Item_MouseLeave">
                 <Grid Width="{DynamicResource ItemWidth}" Height="{DynamicResource DockHeight}" Background="Transparent">
                     <Image x:Name="Icon" Source="{Binding Icon}" Width="{DynamicResource IconSize}" Height="{DynamicResource IconSize}"
                            VerticalAlignment="Bottom" Margin="0,0,0,7" RenderTransformOrigin="0.5,1"
