@@ -64,7 +64,9 @@ public partial class App : Application
         EnergySaverChanged?.Invoke();
     }
 
-    public static bool UseTranslucency => Config.Translucent; // cam sadece açılışta bir kez hesaplanır, tasarrufta da açık kalır
+    public static bool UseTranslucency => Config.Translucent && !Config.LowPower;
+    /// <summary>Dock büyütme oranı (eski PC modunda kapalı).</summary>
+    public static double Magnification => Config.LowPower ? 1 : Config.Magnification;
 
     public static void RefreshAppearance() => EnergySaverChanged?.Invoke();
 
@@ -90,6 +92,8 @@ public partial class App : Application
             try { File.WriteAllText(e.Args[1], SystemTweaks.Diagnose()); } catch (Exception ex) { File.WriteAllText(e.Args[1], ex.ToString()); }
             Shutdown(); return;
         }
+        // Geliştirme: ekranda bir şey göstermeden yeni parçaları dener, sonucu dosyaya yazar:  --selftest <dosya>
+        if (e.Args.Length == 2 && e.Args[0] == "--selftest") { _ = SelfTest.Run(e.Args[1]); return; }
         if (e.Args.Length == 2 && e.Args[0] == "--switchtest") { _ = Snapshot.SwitchTest(e.Args[1]); return; }
         // Geliştirme: README görselleri (gerçek arayüz, verilen duvar kağıdının üstünde; ekranda hiçbir şey görünmez)
         // Geliştirme: menüdeki duvar kağıdı seçimini dener:  --wallpaper <dosya adı>
@@ -168,6 +172,24 @@ public partial class App : Application
             });
             return;
         }
+        // Geliştirme: Genie efektini gerçek bir pencereyle (kendi açtığı Not Defteri) dener, fareye dokunmaz:  --genietest <klasör>
+        if (e.Args.Length == 2 && e.Args[0] == "--genietest")
+        {
+            Config = new Config();
+            double ic2 = Config.IconSize;
+            Resources["IconSize"] = ic2; Resources["ItemWidth"] = ic2 + 8; Resources["DockHeight"] = ic2 + 17; Resources["SeparatorHeight"] = ic2 * 0.75;
+            AppBar.Disabled = true;
+            Foreground.Start();
+            var d2 = new DockWindow();
+            d2.Show();
+            Dispatcher.BeginInvoke(async () =>
+            {
+                try { await Task.Delay(2500); await SelfTest.GenieLive(e.Args[1]); }
+                catch (Exception ex) { File.WriteAllText(Path.Combine(e.Args[1], "genie-hata.txt"), ex.ToString()); }
+                Shutdown();
+            });
+            return;
+        }
         // Geliştirme: Enerji Tasarrufu anahtarını dener:  --energysaver on|off  (çıkış kodu 0 = istenen duruma geçti)
         if (e.Args.Length == 2 && e.Args[0] == "--energysaver")
         {
@@ -200,6 +222,20 @@ public partial class App : Application
             catch (Exception ex) { File.WriteAllText(e.Args[2], ex.ToString()); }
             Shutdown(); return;
         }
+        // Geliştirme: Hızlı Bakış'ı bir Gezgin görünümünde dener:  --looktest <SHELLDLL_DefView tanıtıcısı> <dosya>
+        if (e.Args.Length == 3 && e.Args[0] == "--looktest")
+        {
+            Config = new Config();
+            Dispatcher.BeginInvoke(async () =>
+            {
+                string res;
+                try { res = (await QuickLook.Try((IntPtr)long.Parse(e.Args[1]))).ToString(); } catch (Exception ex) { res = ex.ToString(); }
+                File.WriteAllText(e.Args[2], res); Shutdown();
+            });
+            return;
+        }
+        // Geliştirme: Dinamik Ada'nın bütün hâllerini ekranda göstermeden çizer:  --island <klasör> <duvar kağıdı>
+        if (e.Args.Length == 3 && e.Args[0] == "--island") { _ = Showcase.RunIsland(e.Args[1], e.Args[2]); return; }
         if (e.Args.Length == 3 && e.Args[0] == "--showcase") { _ = Showcase.Run(e.Args[1], e.Args[2]); return; }
 
         // Kurulum/kaldırma: çalışan kopyayı kapatır, görev çubuğunu geri getirir (--uninstall: otomatik başlatmayı da siler)
@@ -232,14 +268,15 @@ public partial class App : Application
         if (Config.HideWindowsTaskbar) TaskbarHider.Hide();
 
         Foreground.Start();
-        if (Config.MacAltTab) AppSwitcher.Start();
-        if (!Config.MacTweaksApplied)
+        AppSwitcher.Start();
+        // Windows'un pencere yapıştırması ve masaüstü ızgarası artık kendiliğinden kapatılmaz (menüden kapatılabilir).
+        // Eski sürüm kapattıysa: MacStyle'dan çıkınca geri gelsin diye kaydet.
+        try
         {
-            // macOS gibi: pencereler ekranı bölmesin, masaüstü simgeleri istenen yere konabilsin (menüden geri açılabilir)
-            try { SystemTweaks.SnapEnabled = false; SystemTweaks.SetDesktopGrid(false); } catch (Exception ex) { Log(ex); }
-            Config.MacTweaksApplied = true;
-            Config.Save();
+            if (Config.MacTweaksApplied) { Config.SnapOff |= !SystemTweaks.SnapEnabled; Config.MacTweaksApplied = false; Config.Save(); }
+            if (Config.SnapOff && SystemTweaks.SnapEnabled) SystemTweaks.SnapEnabled = false;
         }
+        catch (Exception ex) { Log(ex); }
 
         // Tüm sağ tık / sistem menüleri: başka bir yere (masaüstü, başka uygulama) tıklanınca kapansın.
         EventManager.RegisterClassHandler(typeof(System.Windows.Controls.ContextMenu), System.Windows.Controls.ContextMenu.OpenedEvent,
@@ -268,13 +305,17 @@ public partial class App : Application
         if (PerfOn) { using var pr = System.Diagnostics.Process.GetCurrentProcess(); Perf($"mem bar+dock: gc={GC.GetTotalMemory(true) / 1048576}MB private={pr.PrivateMemorySize64 / 1048576}MB"); }
         Widgets.Start();
         DesktopMenu.Start();
+        HotCorners.Start();
+        Focus.Start();
+        DynamicWallpaper.Start();
+        DynamicIsland.Start();
         WarmUp();
     }
 
     internal static void WarmUp(double delaySeconds = 3)
     {
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(delaySeconds) };
-        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); LockScreenMod.Preload(); MacNotifications.Start(); };
+        t.Tick += (_, _) => { t.Stop(); _ = PowerControl.CurrentMode; if (!Config.LowPower) MenuBarWindow.Instance?.PrewarmPanels(); Updater.Start(); LockScreenMod.Preload(); MacNotifications.Start(); };
         t.Start();
     }
 
@@ -291,17 +332,27 @@ public partial class App : Application
         if (hide) TaskbarHider.Hide(); else TaskbarHider.Restore();
     }
 
+    public static void SetLowPower(bool on)
+    {
+        Config.LowPower = on;
+        Config.Save();
+        RefreshAppearance();
+    }
+
     void Cleanup()
     {
         if (cleanedUp) return;
         cleanedUp = true;
         PopupPanel.Quitting = true;
         Foreground.Stop();
+        HotCorners.Stop();
+        DynamicIsland.Stop();
         bar?.Close();
         dock?.Close();
         AppSwitcher.Stop();
         DesktopMenu.Stop();
         MacNotifications.Stop();
+        try { if (Config is { SnapOff: true }) SystemTweaks.SnapEnabled = true; } catch (Exception ex) { Log(ex); }
         TaskbarHider.Restore();
     }
 

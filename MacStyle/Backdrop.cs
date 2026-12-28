@@ -22,7 +22,11 @@ internal sealed class Backdrop
     public required Int32Rect Screen { get; init; } // fiziksel piksel
     /// <summary>Ortalama parlaklık 0..1 (yazı rengini seçmek için).</summary>
     public double Luma { get; init; }
-    public bool IsDark => Luma < 0.58;
+    public bool IsDark { get; init; }
+    /// <summary>Üst kenarın (menü çubuğunun arkası) parlaklığı 0..1, koyulaştırmadan önce.</summary>
+    public double TopLuma { get; init; }
+    /// <summary>Camın parlaklığı 0..255: bu değerden sonrası sıkıştırılır / beyaz bir sayfanın üstünde bile en çok bu olur (beyaz yazıyla karşıtlık ~5,8).</summary>
+    const double Knee = 66, Brightest = 100;
 
     byte[] pixels = Array.Empty<byte>();
     int pw, ph;
@@ -32,16 +36,34 @@ internal sealed class Backdrop
     /// <summary>Ekranın (fiziksel piksel) bölgesini kopyalayıp cam görüntüsü üretir.</summary>
     public static Backdrop? Capture(int x, int y, int w, int h, Tone tone = Tone.Auto, int blur = 2)
     {
-        int sw = Native.GetSystemMetrics(Native.SM_CXSCREEN), sh = Native.GetSystemMetrics(Native.SM_CYSCREEN);
-        x = Math.Clamp(x, 0, sw - 1); y = Math.Clamp(y, 0, sh - 1);
-        w = Math.Clamp(w, 1, sw - x); h = Math.Clamp(h, 1, sh - y);
-        int tw = Math.Max(1, w / Down), th = Math.Max(1, h / Down);
-
+        var region = new Int32Rect(x, y, w, h);
         var sw0 = System.Diagnostics.Stopwatch.StartNew();
-        byte[]? px = Grab(x, y, w, h, tw, th);
+        byte[]? px = GrabRegion(region);
         App.Perf($"grab {w}x{h} {sw0.ElapsedMilliseconds}ms");
-        if (px == null) return null;
-        return Process(px, tw, th, new Int32Rect(x, y, w, h), tone, blur);
+        return px == null ? null : FromPixels(px, region, tone, blur);
+    }
+
+    /// <summary>Bölgeyi ana ekranın içine sığdırır.</summary>
+    static Int32Rect Fit(Int32Rect r)
+    {
+        int sw = Native.GetSystemMetrics(Native.SM_CXSCREEN), sh = Native.GetSystemMetrics(Native.SM_CYSCREEN);
+        int l = Math.Clamp(r.X, 0, sw - 1), t = Math.Clamp(r.Y, 0, sh - 1);
+        int right = Math.Clamp(r.X + r.Width, l + 1, sw), bottom = Math.Clamp(r.Y + r.Height, t + 1, sh);
+        return new Int32Rect(l, t, right - l, bottom - t);
+    }
+
+    /// <summary>Ham (küçültülmüş) ekran kopyası. Herhangi bir iş parçacığından çağrılabilir.</summary>
+    internal static byte[]? GrabRegion(Int32Rect region)
+    {
+        var r = Fit(region);
+        return Grab(r.X, r.Y, r.Width, r.Height, Math.Max(1, r.Width / Down), Math.Max(1, r.Height / Down));
+    }
+
+    /// <summary><see cref="GrabRegion"/> çıktısından cam üretir (aynı bölgeyle çağrılmalı).</summary>
+    internal static Backdrop FromPixels(byte[] px, Int32Rect region, Tone tone, int blur)
+    {
+        var r = Fit(region);
+        return Process(px, Math.Max(1, r.Width / Down), Math.Max(1, r.Height / Down), r, tone, blur);
     }
 
     static Backdrop Process(byte[] px, int tw, int th, Int32Rect screen, Tone tone, int blur)
@@ -50,28 +72,36 @@ internal sealed class Backdrop
         for (int i = 0; i < px.Length; i += 4) sum += 0.0722 * px[i] + 0.7152 * px[i + 1] + 0.2126 * px[i + 2];
         double luma = sum / (tw * th) / 255.0;
 
+        double top = 0; int strip = Math.Max(1, th / 34) * tw * 4;
+        for (int i = 0; i < strip; i += 4) top += 0.0722 * px[i] + 0.7152 * px[i + 1] + 0.2126 * px[i + 2];
+
         for (int pass = 0; pass < 2; pass++) { BlurH(px, tw, th, blur); BlurV(px, tw, th, blur); }
 
         // Canlılık + zemine göre çok hafif ton (cam beyaz/siyah bir yüzey değil; arkadakinin hafif değişmiş hali)
-        bool dark = luma < 0.58;
         double sat = 1.3;
         double mul, add;
+        // Dock'ta (Clear) yazı yok, sadece beyaz simgeler ve noktalar: cam daha açık kalabilir
+        double knee = tone == Tone.Clear ? 100 : Knee, brightest = tone == Tone.Clear ? 150 : Brightest;
         // Çok hafif beyaz örtü: cam arkadakiyle karışmasın, kendi yüzeyi olduğu belli olsun
         if (tone == Tone.Clear) { mul = 0.95; add = 255 * 0.055; }
-        else if (dark) { mul = 0.88; add = 255 * 0.05; }
-        else { mul = 0.88; add = 255 * 0.11; }
+        else { mul = 0.88; add = 255 * 0.05; }
         for (int i = 0; i < px.Length; i += 4)
         {
             double b = px[i], g = px[i + 1], r = px[i + 2];
             double l = 0.0722 * b + 0.7152 * g + 0.2126 * r;
             b = l + (b - l) * sat; g = l + (g - l) * sat; r = l + (r - l) * sat;
-            px[i] = Clamp(b * mul + add); px[i + 1] = Clamp(g * mul + add); px[i + 2] = Clamp(r * mul + add);
+            double k = 1;
+            // Beyaz yazı her yerde okunsun: parlak noktalar tek tek yumuşakça koyulaşır, koyu ve orta tonlar olduğu gibi
+            // kalır. (Ortalamaya bakmak yetmiyordu: yarısı beyaz bir pencerede yazının yarısı kayboluyordu.)
+            double lum = l * mul + add;
+            if (lum > knee) k = (knee + (brightest - knee) * (1 - Math.Exp(-(lum - knee) / (brightest - knee)))) / lum;
+            px[i] = Clamp((b * mul + add) * k); px[i + 1] = Clamp((g * mul + add) * k); px[i + 2] = Clamp((r * mul + add) * k);
             px[i + 3] = 255;
         }
 
         var bmp = BitmapSource.Create(tw, th, 96, 96, PixelFormats.Bgra32, null, px, tw * 4);
         bmp.Freeze();
-        return new Backdrop { Image = bmp, Screen = screen, Luma = luma, pixels = px, pw = tw, ph = th };
+        return new Backdrop { Image = bmp, Screen = screen, Luma = luma, TopLuma = top / (strip / 4) / 255.0, IsDark = true, pixels = px, pw = tw, ph = th };
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -95,13 +125,15 @@ internal sealed class Backdrop
             var dv = new DrawingVisual();
             using (var dc = dv.RenderOpen())
             {
-                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x28)), null, new Rect(0, 0, tw, th));
+                dc.DrawRectangle(new SolidColorBrush(DesktopColor()), null, new Rect(0, 0, tw, th));
                 if (File.Exists(path))
                 {
                     var img = new BitmapImage();
                     img.BeginInit();
                     img.UriSource = new Uri(path);
                     img.CacheOption = BitmapCacheOption.OnLoad;
+                    // Windows slayt gösterisinde hep aynı dosyanın üstüne yazar: WPF'in önbelleği eski resmi vermesin
+                    img.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
                     img.DecodePixelWidth = Math.Max(tw, 64);
                     img.EndInit();
                     double k = Math.Max(tw / (double)img.PixelWidth, th / (double)img.PixelHeight);
@@ -118,15 +150,36 @@ internal sealed class Backdrop
         catch (Exception ex) { App.Log(ex); return null; }
     }
 
+    /// <summary>Duvar kağıdı yerine düz renk seçilmişse o renk.</summary>
+    static Color DesktopColor()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Control Panel\Colors");
+            var c = (k?.GetValue("Background") as string)?.Split(' ').Select(byte.Parse).ToArray();
+            if (c is { Length: 3 }) return Color.FromRgb(c[0], c[1], c[2]);
+        }
+        catch { }
+        return Color.FromRgb(0x20, 0x20, 0x28);
+    }
+
     /// <summary>Verilen öğenin ekrandaki yerine denk gelen, kenarları kırılmış Liquid Glass fırçası.</summary>
     public Brush BrushFor(FrameworkElement el) => BrushFor(el, 0);
 
     /// <param name="extraHeight">Öğenin alttan bu kadar (DIP) uzamış halinin camı (boyut animasyonu öncesi).</param>
-    public Brush BrushFor(FrameworkElement el, double extraHeight)
+    public Brush BrushFor(FrameworkElement el, double extraHeight) => ShapeOf(el, extraHeight) is { } s ? Pinned(s) : Brushes.Transparent;
+
+    /// <summary>Bir cam yüzeyin ekrandaki yeri (fiziksel px) ve öğe içindeki boyutu (DIP).</summary>
+    internal readonly record struct Shape(Rect Screen, double Radius, double Scale, Size Size);
+
+    /// <summary>Arayüz iş parçacığında ölçülür; <see cref="Pinned"/> ise arka planda da çalışabilir.</summary>
+    internal static Shape? ShapeOf(FrameworkElement el, double extraHeight)
     {
-        if (PresentationSource.FromVisual(el) == null || el.ActualWidth <= 0 || el.ActualHeight + extraHeight <= 0) return Brushes.Transparent;
+        if (PresentationSource.FromVisual(el) is not { } source || el.ActualWidth <= 0 || el.ActualHeight + extraHeight <= 0) return null;
         // Animasyon (ölçek/kaydırma) dönüşümlerini yok say: camın yeri, öğenin son yerleşimine göre hesaplanır
-        var win = Window.GetWindow(el);
+        // Öğenin kendi penceresinin kökü. Window.GetWindow olmaz: açılır menülerde menüyü açan pencereyi verir,
+        // cam da ekranın başka yerinin görüntüsünü (orada olmayan simgeleri) gösterir.
+        var win = source.RootVisual;
         Point tl, br;
         if (win != null)
         {
@@ -143,14 +196,20 @@ internal sealed class Backdrop
         }
         double scale = (br.X - tl.X) / el.ActualWidth;
         double radius = el is Border b ? b.CornerRadius.TopLeft : 0;
+        return new Shape(new Rect(tl, br), radius * scale, scale, new Size(el.ActualWidth, el.ActualHeight + extraHeight));
+    }
+
+    internal Brush Pinned(Shape s)
+    {
+        if (s.Screen.Width <= 0) return Brushes.Transparent;
         // Cam görüntüsü öğenin o anki boyutuna mutlak olarak sabitlenir: öğe sonradan uzar/kısalırsa
         // görüntü esneyip "büyümez", sadece kesilir (yeni cam bir sonraki güncellemede gelir).
-        if (Glass(new Rect(tl, br), radius * scale, scale) is not ImageBrush g) return Brushes.Transparent;
+        if (Glass(s.Screen, s.Radius, s.Scale) is not ImageBrush g) return Brushes.Transparent;
         var pinned = new ImageBrush(g.ImageSource)
         {
             Stretch = Stretch.Fill,
             ViewportUnits = BrushMappingMode.Absolute,
-            Viewport = new Rect(0, 0, el.ActualWidth, el.ActualHeight + extraHeight),
+            Viewport = new Rect(s.Size),
         };
         pinned.Freeze();
         return pinned;
@@ -262,6 +321,8 @@ internal sealed class Backdrop
 
     /// <summary>Boyut animasyonu boyunca camı her karede yeniden hesaplama (mevcut görüntü esner).</summary>
     public static void Suspend(Window w) => suspended[w] = suspended.GetValueOrDefault(w) + 1;
+
+    public static bool IsSuspended(Window w) => suspended.ContainsKey(w);
 
     /// <summary>Animasyon bitti: camı son boyuta göre bir kez hesapla.</summary>
     public static void Resume(Window w)
@@ -392,6 +453,7 @@ internal sealed class Backdrop
             }
             return o;
         }
+        if (LiveGlass.excluded is { } own) return MagnifierGrab.Grab(own, x, y, w, h, tw, th);
         IntPtr screen = GetDC(IntPtr.Zero), mem = IntPtr.Zero, bmp = IntPtr.Zero;
         try
         {

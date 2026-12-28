@@ -28,7 +28,8 @@ internal static class WindowTracker
     }
 
     /// <summary>Görev çubuğunun göstereceği pencerelerle aynı kural seti.</summary>
-    public static bool IsTaskbarWindow(IntPtr h)
+    /// <param name="elsewhere">Başka sanal masaüstündeki (Windows'un gizlediği) pencereler de sayılsın.</param>
+    public static bool IsTaskbarWindow(IntPtr h, bool elsewhere = false)
     {
         if (!IsWindowVisible(h)) return false;
         long ex = (long)GetWindowLongPtr(h, GWL_EXSTYLE);
@@ -39,7 +40,7 @@ internal static class WindowTracker
             if ((ex & WS_EX_TOOLWINDOW) != 0) return false;
             if ((ex & WS_EX_NOACTIVATE) != 0) return false;
         }
-        if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out int cloaked, 4) == 0 && cloaked != 0) return false;
+        if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out int cloaked, 4) == 0 && cloaked != 0 && !(elsewhere && cloaked == 2 /*SHELL*/)) return false;
         return GetWindowTextLength(h) > 0;
     }
 

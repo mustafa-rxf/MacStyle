@@ -8,8 +8,8 @@ namespace MacStyle;
 /// </summary>
 internal sealed class ForegroundTracker
 {
-    WinEventProc? proc; // GC toplamasın diye alan olarak tutuluyor
-    IntPtr hook;
+    WinEventProc? proc, moveProc; // GC toplamasın diye alan olarak tutuluyor
+    IntPtr hook, moves;
 
     public IntPtr LastExternal { get; private set; }
     public event Action<IntPtr>? Changed;
@@ -22,6 +22,11 @@ internal sealed class ForegroundTracker
         // Kendi pencerelerimiz OnEvent içinde ayrıca eleniyor.
         hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, proc, 0, 0,
                                WINEVENT_OUTOFCONTEXT);
+        // Pencere taşınıyor/boyutlanıyor (0x0A-0x0B) ya da küçülüp açılıyor (0x16-0x17): açık camlar hemen baksın
+        moves = SetWinEventHook(0x000A, 0x0017, IntPtr.Zero, moveProc = (_, ev, _, _, _, _, _) =>
+        {
+            if (ev is 0x000A) LiveGlass.Stir(20000); else if (ev is 0x000B or 0x0016 or 0x0017) LiveGlass.Settle();
+        }, 0, 0, WINEVENT_OUTOFCONTEXT);
         var fg = GetForegroundWindow();
         if (fg != IntPtr.Zero && !WindowTracker.IsOwn(fg)) LastExternal = fg;
     }
@@ -29,7 +34,8 @@ internal sealed class ForegroundTracker
     public void Stop()
     {
         if (hook != IntPtr.Zero) UnhookWinEvent(hook);
-        hook = IntPtr.Zero;
+        if (moves != IntPtr.Zero) UnhookWinEvent(moves);
+        hook = moves = IntPtr.Zero;
     }
 
     void OnEvent(IntPtr h, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)

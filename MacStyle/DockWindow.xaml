@@ -22,7 +22,7 @@
         </Style>
 
         <DataTemplate x:Key="DockItemTemplate" DataType="{x:Type local:DockItem}">
-            <Button Style="{StaticResource DockButton}" Click="Item_Click"
+            <Button Style="{StaticResource DockButton}" Click="Item_Click" AutomationProperties.Name="{Binding Name}"
                     PreviewMouseRightButtonUp="Item_RightClick" PreviewMouseDown="Item_MouseDown"
                     MouseEnter="Item_MouseEnter" MouseLeave="Item_MouseLeave">
                 <Grid Width="{DynamicResource ItemWidth}" Height="{DynamicResource DockHeight}" Background="Transparent">
@@ -38,17 +38,44 @@
                     </Image>
                     <Ellipse x:Name="Dot" Width="4.5" Height="4.5" Fill="#F2FFFFFF" Stroke="#66000000" StrokeThickness="0.5" VerticalAlignment="Bottom"
                              HorizontalAlignment="Center" Margin="0,0,0,2" Visibility="Hidden"/>
+                    <!-- İlerleme (dosya kopyalama vb.) -->
+                    <Border x:Name="Bar" Width="{DynamicResource IconSize}" Height="6" CornerRadius="3" Background="#99000000"
+                            VerticalAlignment="Bottom" Margin="0,0,0,11" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Border CornerRadius="2" Background="White" Margin="1.2" RenderTransformOrigin="0,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="{Binding Progress}"/></Border.RenderTransform>
+                        </Border>
+                    </Border>
+                    <!-- Okunmamış sayısı -->
+                    <Border x:Name="BadgeBox" MinWidth="17" Height="17" CornerRadius="8.5" Background="#FFFF3B30" Padding="4.5,0"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,0,0" Visibility="Collapsed" IsHitTestVisible="False">
+                        <TextBlock Text="{Binding Badge}" Foreground="White" FontSize="10.5" FontWeight="SemiBold"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
                 </Grid>
             </Button>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding IsRunning}" Value="True">
                     <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
                 </DataTrigger>
+                <DataTrigger Binding="{Binding Attention}" Value="True">
+                    <Setter TargetName="Dot" Property="Fill" Value="#FFFF9F0A"/>
+                    <Setter TargetName="Dot" Property="Width" Value="7"/>
+                    <Setter TargetName="Dot" Property="Height" Value="7"/>
+                    <Setter TargetName="Dot" Property="Margin" Value="0,0,0,1"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasBadge}" Value="True">
+                    <Setter TargetName="BadgeBox" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasProgress}" Value="True">
+                    <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
     </Window.Resources>
 
-    <Grid x:Name="Root" Background="#01000000">
+    <!-- Pencere Dock'tan biraz yüksektir: zıplayan ve büyüyen simgelerin üstü kesilmesin. Üstteki pay tamamen saydamdır, fareyi almaz. -->
+    <Grid>
+    <Grid x:Name="Root" Background="#01000000" VerticalAlignment="Bottom" Height="{DynamicResource DockHeight}">
         <!-- Liquid Glass: şeffaf cam yüzey + parlak kenar (pencere şekli de aynı yarıçapla kırpılır) -->
         <!-- Bulanık arka plan (kendi yakaladığımız) + çok hafif beyazlık + parlak kenar -->
         <Border x:Name="Surface" CornerRadius="20" IsHitTestVisible="False"/>
@@ -77,5 +104,6 @@
             <ContentControl x:Name="DownloadsHost" ContentTemplate="{StaticResource DockItemTemplate}" Focusable="False"/>
             <ContentControl x:Name="TrashHost" ContentTemplate="{StaticResource DockItemTemplate}" Focusable="False"/>
         </StackPanel>
+    </Grid>
     </Grid>
 </Window>

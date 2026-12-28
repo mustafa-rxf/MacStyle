@@ -296,7 +296,7 @@ internal static class Native
     public static void SendWinKey(char key)
     {
         const byte VK_LWIN = 0x5B; const uint UP = 0x2;
-        byte vk = (byte)char.ToUpperInvariant(key);
+        byte vk = (byte)char.ToUpperInvariant(key); // '\t' = VK_TAB: Görev Görünümü
         keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
         keybd_event(vk, 0, 0, UIntPtr.Zero);
         keybd_event(vk, 0, UP, UIntPtr.Zero);

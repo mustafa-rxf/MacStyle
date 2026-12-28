@@ -1,6 +1,7 @@
 <Window x:Class="MacStyle.MenuBarWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:MacStyle"
         Title="MacStyle Menü Çubuğu"
         WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False" Topmost="True" AllowsTransparency="True"
         Background="Transparent" Width="1200" Height="26" Left="0" Top="0"
@@ -34,6 +35,24 @@
         <!-- Sağ: durum simgeleri -->
         <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,8,0">
 
+            <!-- Programların bildirim alanı simgeleri (Discord, Steam, antivirüs…) -->
+            <Button x:Name="TrayMore" Style="{StaticResource BarButton}" Click="TrayMore_Click" Visibility="Collapsed">
+                <TextBlock x:Name="TrayMoreIcon" Text="&#xE76B;" FontFamily="{StaticResource IconFont}" FontSize="10"/>
+            </Button>
+            <StackPanel x:Name="TrayHost" Orientation="Horizontal"/>
+
+            <!-- Açık odak modu -->
+            <Button x:Name="FocusButton" Style="{StaticResource BarButton}" Click="Focus_Click" Visibility="Collapsed">
+                <local:IconView x:Name="FocusIcon" Width="16" Height="16"/>
+            </Button>
+
+            <!-- Klavye dili (birden çok düzen varsa) -->
+            <Button x:Name="LangButton" Style="{StaticResource BarButton}" Click="Lang_Click" Visibility="Collapsed">
+                <Border BorderBrush="{StaticResource Fg}" BorderThickness="1.2" CornerRadius="4" Height="16" MinWidth="22" Padding="4,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="LangText" FontSize="10" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+            </Button>
+
             <Button x:Name="BatteryButton" Style="{StaticResource BarButton}" Click="Battery_Click">
                 <StackPanel Orientation="Horizontal">
                     <TextBlock x:Name="BatteryText" Text="%100" VerticalAlignment="Center" Margin="0,0,6,1" FontSize="12.5"/>
@@ -52,21 +71,16 @@
             </Button>
 
             <Button x:Name="NetButton" Style="{StaticResource BarButton}" Click="Wifi_Click">
-                <TextBlock x:Name="NetIcon" Text="&#xE701;" FontFamily="{StaticResource IconFont}" FontSize="15"/>
+                <local:IconView x:Name="NetIcon" Kind="wifi" Width="18" Height="18" Line="2.3"/>
             </Button>
 
             <Button Style="{StaticResource BarButton}" Click="Search_Click" ToolTip="Ara (Alt+Boşluk)">
-                <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                <local:IconView Kind="search" Width="16" Height="16" Line="2.3"/>
             </Button>
 
             <!-- Denetim Merkezi (Hızlı Ayarlar) -->
             <Button Style="{StaticResource BarButton}" Click="QuickSettings_Click" ToolTip="Denetim Merkezi">
-                <Canvas Width="16" Height="13">
-                    <Rectangle Canvas.Top="0.5" Width="16" Height="5.5" RadiusX="2.75" RadiusY="2.75" Stroke="{StaticResource Fg}" StrokeThickness="1.1"/>
-                    <Ellipse Canvas.Left="1.6" Canvas.Top="1.9" Width="2.8" Height="2.8" Fill="{StaticResource Fg}"/>
-                    <Rectangle Canvas.Top="7.3" Width="16" Height="5.5" RadiusX="2.75" RadiusY="2.75" Fill="{StaticResource Fg}"/>
-                    <Ellipse Canvas.Left="11.6" Canvas.Top="8.7" Width="2.8" Height="2.8" Fill="#FF1C1C1E"/>
-                </Canvas>
+                <local:IconView Kind="control" Width="19" Height="19" Line="1.7"/>
             </Button>
 
             <Button Style="{StaticResource BarButton}" Click="Clock_Click">

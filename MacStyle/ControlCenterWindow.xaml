@@ -37,7 +37,7 @@
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <ToggleButton x:Name="WifiToggle" Style="{StaticResource CircleToggle}" Click="WifiToggle_Click">
-                                <TextBlock Text="&#xE701;" FontFamily="{StaticResource IconFont}" FontSize="14"/>
+                                <local:IconView Kind="wifi" Width="18" Height="18" Line="2.3"/>
                             </ToggleButton>
                             <Button Grid.Column="1" Style="{StaticResource PlainButton}" Padding="6,1" Margin="4,0,0,0" Click="WifiExpand_Click">
                                 <Grid>
@@ -98,6 +98,25 @@
                 </Grid>
             </Border>
 
+            <!-- Odak -->
+            <Border Style="{StaticResource Tile}" Padding="8" Margin="0,10,0,0">
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                    <ToggleButton x:Name="FocusToggle" Style="{StaticResource CircleToggle}" Click="FocusToggle_Click">
+                        <local:IconView x:Name="FocusIcon" Kind="moon" Width="17" Height="17"/>
+                    </ToggleButton>
+                    <Button Grid.Column="1" Style="{StaticResource PlainButton}" Padding="6,1" Margin="4,0,0,0" Click="FocusOpen_Click">
+                        <Grid>
+                            <StackPanel Margin="0,0,14,0">
+                                <TextBlock x:Name="FocusName" Text="Odak" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="FocusSub" Text="Kapalı" Style="{StaticResource Sub}"/>
+                            </StackPanel>
+                            <TextBlock Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="9" HorizontalAlignment="Right" VerticalAlignment="Center" Opacity="0.6"/>
+                        </Grid>
+                    </Button>
+                </Grid>
+            </Border>
+
             <Border x:Name="WifiPanel" Style="{StaticResource Tile}" Margin="0,10,0,0" Visibility="Collapsed" Padding="6">
                 <local:WifiList x:Name="WifiList"/>
             </Border>
@@ -113,8 +132,16 @@
             <!-- Ses -->
             <Border x:Name="VolumeTile" Style="{StaticResource Tile}" Margin="0,10,0,0">
                 <StackPanel>
-                    <TextBlock Text="Ses" Style="{StaticResource Label}"/>
+                    <Button Style="{StaticResource PlainButton}" Padding="2,1" Margin="0,0,0,6" Click="AudioExpand_Click" ToolTip="Çıkış aygıtı ve uygulama sesleri">
+                        <Grid>
+                            <TextBlock Text="Ses" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="AudioDeviceName" Style="{StaticResource Sub}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="40,0,16,0"/>
+                            <TextBlock x:Name="AudioChevron" Text="&#xE76C;" FontFamily="{StaticResource IconFont}" FontSize="9"
+                                       HorizontalAlignment="Right" VerticalAlignment="Center" Opacity="0.6"/>
+                        </Grid>
+                    </Button>
                     <Slider x:Name="VolumeSlider" Style="{StaticResource MacSlider}" Tag="&#xE767;" ValueChanged="Volume_Changed"/>
+                    <StackPanel x:Name="AudioPanel" Visibility="Collapsed"/>
                 </StackPanel>
             </Border>
 

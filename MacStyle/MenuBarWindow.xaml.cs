@@ -29,6 +29,9 @@ public partial class MenuBarWindow : Window
         clock.Tick += (_, _) => UpdateClock();
         SourceInitialized += OnSourceInitialized;
         App.Foreground.Changed += UpdateActiveApp;
+        App.Foreground.Changed += _ => UpdateLanguage();
+        traySoon.Tick += (_, _) => { traySoon.Stop(); RefreshTray(); };
+        MouseEnter += (_, _) => RefreshTraySoon();
         App.EnergySaverChanged += ApplyBackdrop;
         NetworkChange.NetworkAddressChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
         NetworkChange.NetworkAvailabilityChanged += (_, _) => Dispatcher.BeginInvoke(UpdateNetwork);
@@ -69,6 +72,10 @@ public partial class MenuBarWindow : Window
 
         // Alt+Boşluk: arama (macOS'ta Cmd+Boşluk). Kısayol tuşu olay tabanlıdır, klavyeyi izlemez.
         RegisterHotKey(hwnd, 1, MOD_ALT | MOD_NOREPEAT, 0x20);
+        RegisterHotKey(hwnd, 2, MOD_ALT | MOD_NOREPEAT, 0x72); // Alt+F3: Mission Control
+        RefreshClipboard();
+        MacStyle.Focus.Changed += UpdateFocus;
+        UpdateFocus();
 
         App.Perf("bar notif");
         Place();
@@ -81,12 +88,127 @@ public partial class MenuBarWindow : Window
         UpdateClock();
         UpdateActiveApp(App.Foreground.Current);
         App.Perf("bar active");
+        UpdateLanguage();
+        if (!Showcase.Active) { WatchTray(); RefreshTray(); }
+    }
+
+    // ---------------------------------------------------------------- Bildirim alanı simgeleri
+    readonly DispatcherTimer traySoon = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
+    WinEventProc? trayProc; // GC'ye karşı tutulur
+    IntPtr trayHook;
+    string traySignature = "";
+    bool trayReading, trayExpanded;
+
+    public void RefreshTraySoon() { if (App.Config.ShowTrayIcons && !traySoon.IsEnabled) traySoon.Start(); }
+
+    /// <summary>Simge eklenince/değişince görev çubuğunun iş parçacığından olay gelir; sürekli yoklama yok.</summary>
+    void WatchTray()
+    {
+        if (trayHook != IntPtr.Zero) UnhookWinEvent(trayHook);
+        trayHook = IntPtr.Zero;
+        var tray = FindWindow("Shell_TrayWnd", null);
+        if (tray == IntPtr.Zero) return;
+        uint tid = GetWindowThreadProcessId(tray, out uint pid);
+        trayProc = (_, _, h, _, _, _, _) => { if (h != IntPtr.Zero && ClassName(h) == "ToolbarWindow32") RefreshTraySoon(); };
+        trayHook = SetWinEventHook(0x8000 /*CREATE*/, 0x800C /*NAMECHANGE*/, IntPtr.Zero, trayProc, pid, tid, WINEVENT_OUTOFCONTEXT);
+    }
+
+    public async void RefreshTray()
+    {
+        if (!App.Config.ShowTrayIcons) { TrayHost.Children.Clear(); traySignature = ""; TrayMore.Visibility = Visibility.Collapsed; return; }
+        if (trayReading) return;
+        trayReading = true;
+        try
+        {
+            var (supported, icons) = await Task.Run(() => (Tray.Supported, Tray.Read().Where(i => !Tray.AlreadyInBar(i)).ToList()));
+            int fit = Math.Max(4, (int)(SystemParameters.PrimaryScreenWidth / 4 / 25));
+            if (App.Config.DynamicIsland) fit = Math.Clamp((int)((SystemParameters.PrimaryScreenWidth / 2 - 430) / 25), 2, fit); // ortadaki adaya binmesin
+            bool more = icons.Count > fit;
+            TrayMore.Visibility = more || !supported ? Visibility.Visible : Visibility.Collapsed;
+            TrayMore.ToolTip = supported ? (trayExpanded ? "Daha az simge" : "Tüm simgeler") : "Windows simgelerini göster";
+            TrayMoreIcon.Text = trayExpanded ? "\uE76C" : "\uE76B";
+            var shown = more && !trayExpanded ? icons.Take(fit).ToList() : icons;
+            string sig = string.Join("|", shown.Select(i => $"{i.Toolbar}:{i.Command}:{i.Handle}:{i.Tip}"));
+            if (sig == traySignature) return;
+            traySignature = sig;
+            TrayHost.Children.Clear();
+            foreach (var i in shown) TrayHost.Children.Add(TrayButton(i));
+        }
+        catch (Exception ex) { App.Log(ex); }
+        finally { trayReading = false; }
+    }
+
+    static FrameworkElement TrayButton(Tray.Icon icon)
+    {
+        bool mono = App.Config.MonoTrayIcons;
+        // Windows'un kendi simgeleri (ses, USB) bizim çizimimizle; programlarınki tek renk (Ayarlar'dan renkli yapılabilir)
+        string? kind = mono && ProcessPath(icon.OwnerPid)?.EndsWith(@"\explorer.exe", StringComparison.OrdinalIgnoreCase) == true ? Icons.ForSystemTray(icon.Tip) : null;
+        FrameworkElement img = kind != null ? new IconView { Kind = kind, Width = 18, Height = 18 } : new Image { Source = mono ? Icons.Mono(icon.Image) : icon.Image, Width = 16, Height = 16 };
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        var b = new Border { Child = img, Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(0, 3, 0, 3), CornerRadius = new CornerRadius(6), Background = Brushes.Transparent };
+        if (icon.Tip.Length > 0) b.ToolTip = icon.Tip;
+        b.MouseEnter += (_, _) => b.Background = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF));
+        b.MouseLeave += (_, _) => b.Background = Brushes.Transparent;
+        b.MouseLeftButtonDown += (_, e) => { e.Handled = true; Tray.Click(icon, right: false, twice: e.ClickCount == 2); };
+        b.MouseRightButtonUp += (_, e) => { e.Handled = true; Tray.Click(icon, right: true); };
+        return b;
+    }
+
+    void TrayMore_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Tray.Supported) { TaskbarHider.Peek(); return; }
+        trayExpanded = !trayExpanded;
+        traySignature = "";
+        RefreshTray();
+    }
+
+    // ---------------------------------------------------------------- Klavye dili
+    /// <summary>Dili değişecek pencere: öndeki uygulama (bizim panelimiz öndeyse arkasındaki).</summary>
+    static IntPtr TypingWindow()
+    {
+        var fg = GetForegroundWindow();
+        return fg == IntPtr.Zero || WindowTracker.IsOwn(fg) ? App.Foreground.LastExternal : fg;
+    }
+
+    public void UpdateLanguage()
+    {
+        try
+        {
+            var all = KeyboardLanguage.Layouts();
+            LangButton.Visibility = all.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
+            if (all.Length < 2) return;
+            var cur = KeyboardLanguage.Of(TypingWindow());
+            if (cur == IntPtr.Zero) { if (LangText.Text.Length == 0) LangText.Text = KeyboardLanguage.Short(all[0], all); return; }
+            LangText.Text = KeyboardLanguage.Short(cur, all);
+            LangButton.ToolTip = KeyboardLanguage.Name(cur);
+        }
+        catch (Exception ex) { App.Log(ex); }
+    }
+
+    void Lang_Click(object sender, RoutedEventArgs e)
+    {
+        var target = TypingWindow();
+        var cur = KeyboardLanguage.Of(target);
+        var menu = new ContextMenu { PlacementTarget = LangButton, Placement = PlacementMode.Bottom, VerticalOffset = 2 };
+        foreach (var hkl in KeyboardLanguage.Layouts())
+        {
+            var m = Item(KeyboardLanguage.Name(hkl), async () => { KeyboardLanguage.Switch(target, hkl); await Task.Delay(200); UpdateLanguage(); });
+            m.IsChecked = hkl == cur;
+            menu.Items.Add(m);
+        }
+        menu.Items.Add(new Separator());
+        menu.Items.Add(Item("Dil Ayarları…", () => Open("ms-settings:regionlanguage")));
+        menu.IsOpen = true;
     }
 
     protected override void OnClosed(EventArgs e)
     {
         clock.Stop();
-        UnregisterHotKey(hwnd, 1);
+        traySoon.Stop();
+        if (trayHook != IntPtr.Zero) UnhookWinEvent(trayHook);
+        for (int i = 1; i <= 3; i++) UnregisterHotKey(hwnd, i);
+        ClipboardHistory.Stop();
+        MacStyle.Focus.Changed -= UpdateFocus;
         WTSUnRegisterSessionNotification(hwnd);
         foreach (var h in powerNotifications) UnregisterPowerSettingNotification(h);
         powerNotifications.Clear();
@@ -101,16 +223,28 @@ public partial class MenuBarWindow : Window
         int h = (int)Math.Round(BarHeight * scale);
         var rc = appBar.Reserve(h);
         SetWindowPos(hwnd, HWND_TOPMOST, rc.Left, rc.Top, rc.Right - rc.Left, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        FitCenter();
+        DynamicIsland.Place();
     }
 
-    void ApplyBackdrop()
+    /// <summary>Uygulama adı ve program simgeleri ortadaki adaya binmesin.</summary>
+    internal void FitCenter()
+    {
+        AppName.MaxWidth = App.Config.DynamicIsland ? Math.Clamp(SystemParameters.PrimaryScreenWidth / 2 - 170, 80, 420) : 420;
+        traySignature = "";
+        RefreshTraySoon();
+    }
+
+    internal void ApplyBackdrop()
     {
         bool on = App.UseTranslucency;
         // macOS Tahoe: menü çubuğu tamamen şeffaf; arkasında doğrudan duvar kağıdı görünür.
         // Beyaz yazı her duvar kağıdında okunsun diye üstte çok hafif bir gölgelenme + yazı gölgesi.
         if (on)
         {
-            var g = new LinearGradientBrush(Color.FromArgb(0x38, 0, 0, 0), Color.FromArgb(0x06, 0, 0, 0), 90);
+            // Duvar kağıdının üstü açık renkse gölgelenme koyulaşır, yoksa beyaz yazı kaybolur
+            double light = Math.Clamp(((Widgets.Wallpaper?.TopLuma ?? 0) - 0.45) / 0.35, 0, 1);
+            var g = new LinearGradientBrush(Color.FromArgb((byte)(0x38 + 0x60 * light), 0, 0, 0), Color.FromArgb((byte)(0x06 + 0x6A * light), 0, 0, 0), 90);
             g.Freeze();
             Root.Background = g;
             Root.Effect = new System.Windows.Media.Effects.DropShadowEffect
@@ -162,6 +296,12 @@ public partial class MenuBarWindow : Window
             LockScreenMod.OnUnlocked();
         else if (msg == WM_HOTKEY && (int)wParam == 1)
             OpenSearch();
+        else if (msg == WM_HOTKEY && (int)wParam == 2)
+            MissionControl.Toggle();
+        else if (msg == WM_HOTKEY && (int)wParam == 3)
+            OpenClipboard();
+        else if (msg == ClipboardHistory.WM_CLIPBOARDUPDATE)
+            ClipboardHistory.OnChanged();
         else if (msg == WM_DISPLAYCHANGE)
             Dispatcher.BeginInvoke(Place, DispatcherPriority.Background);
         else if (msg == TaskbarCreated)
@@ -171,6 +311,9 @@ public partial class MenuBarWindow : Window
             appBar?.Unregister();
             appBar?.Register();
             Place();
+            WatchTray();
+            traySignature = "";
+            RefreshTraySoon();
         }
         return IntPtr.Zero;
     }
@@ -180,6 +323,8 @@ public partial class MenuBarWindow : Window
     {
         var now = DateTime.Now;
         App.RaiseMinute();
+        Widgets.CheckWallpaper();
+        RefreshTraySoon();
         ClockText.Text = now.ToString(App.Config.ClockFormat, CultureInfo.CurrentCulture);
         // Sadece bir sonraki dakikanın başında uyan.
         clock.Interval = TimeSpan.FromMilliseconds(60_000 - (now.Second * 1000 + now.Millisecond) + 30);
@@ -235,7 +380,7 @@ public partial class MenuBarWindow : Window
         }
         catch { }
 
-        NetIcon.Text = !wifi && ethernet ? "" : "";
+        NetIcon.Kind = !wifi && ethernet ? "ethernet" : "wifi";
         NetIcon.Opacity = wifi || ethernet ? 1.0 : 0.35;
         NetButton.ToolTip = wifi ? "Wi-Fi bağlı" : ethernet ? "Ethernet bağlı" : "Bağlantı yok";
     }
@@ -282,6 +427,7 @@ public partial class MenuBarWindow : Window
     SearchWindow? search;
     BatteryWindow? battery;
     NotificationCenterWindow? notificationCenter;
+    SpeedWindow? speed;
     public static MenuBarWindow? Instance { get; private set; }
     [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd, int flags);
     [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
@@ -291,6 +437,29 @@ public partial class MenuBarWindow : Window
     void OpenSearch() => PopupPanel.Toggle(ref search, () => new SearchWindow());
     public void OpenBattery() => PopupPanel.Toggle(ref battery, () => new BatteryWindow());
     void Battery_Click(object sender, RoutedEventArgs e) => OpenBattery();
+
+    ClipboardWindow? clipboard;
+    public void OpenClipboard() => PopupPanel.Toggle(ref clipboard, () => new ClipboardWindow());
+
+    /// <summary>Pano geçmişi ayarı değişti: dinlemeyi ve Alt+V kısayolunu aç/kapat.</summary>
+    public void RefreshClipboard()
+    {
+        UnregisterHotKey(hwnd, 3);
+        if (!App.Config.ClipboardHistory) { ClipboardHistory.Stop(); return; }
+        ClipboardHistory.Start(hwnd);
+        RegisterHotKey(hwnd, 3, MOD_ALT | MOD_NOREPEAT, 0x56);
+    }
+
+    FocusWindow? focus;
+    public void OpenFocus() => PopupPanel.Toggle(ref focus, () => new FocusWindow());
+    void Focus_Click(object sender, RoutedEventArgs e) => OpenFocus();
+    void UpdateFocus()
+    {
+        FocusButton.Visibility = MacStyle.Focus.On ? Visibility.Visible : Visibility.Collapsed;
+        if (MacStyle.Focus.Current is not { } m) return;
+        FocusIcon.Kind = m.Icon;
+        FocusButton.ToolTip = $"{m.Name}: {MacStyle.Focus.Status}";
+    }
 
     void QuickSettings_Click(object sender, RoutedEventArgs e) => OpenControlCenter(false);
     void Wifi_Click(object sender, RoutedEventArgs e) => PopupPanel.Toggle(ref wifi, () => new WifiWindow());
@@ -310,6 +479,7 @@ public partial class MenuBarWindow : Window
     {
         var steps = new Action[]
         {
+            () => PopupPanel.Prepare(ref mainMenu, () => new MainMenuWindow()),
             () => PopupPanel.Prepare(ref controlCenter, () => new ControlCenterWindow(false)),
             () => PopupPanel.Prepare(ref battery, () => new BatteryWindow()),
             () => PopupPanel.Prepare(ref wifi, () => new WifiWindow()),
@@ -342,140 +512,31 @@ public partial class MenuBarWindow : Window
     public void OpenNotificationCenter() => PopupPanel.Toggle(ref notificationCenter, () => new NotificationCenterWindow());
     public void OpenCalendar() => PopupPanel.Toggle(ref calendar, () => new CalendarWindow());
 
-    void Logo_Click(object sender, RoutedEventArgs e)
+    MainMenuWindow? mainMenu;
+    void Logo_Click(object sender, RoutedEventArgs e) => PopupPanel.Toggle(ref mainMenu, () => new MainMenuWindow());
+    public void OpenSpeed() => PopupPanel.Toggle(ref speed, () => new SpeedWindow());
+    public void ResetTray() { traySignature = ""; RefreshTray(); }
+
+    internal static async void UpdateNow()
     {
-        var app = (App)Application.Current;
-        var menu = new ContextMenu { PlacementTarget = LogoButton, Placement = PlacementMode.Bottom, VerticalOffset = 2 };
-
-        menu.Items.Add(Item("Bu Bilgisayar Hakkında", () => Open("ms-settings:about")));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(Item("Sistem Ayarları…", () => Open("ms-settings:")));
-        menu.Items.Add(Item("Pil ve Güç…", () => Open("ms-settings:batterysaver")));
-        menu.Items.Add(Item("Görev Yöneticisi", () => Open("taskmgr.exe")));
-        menu.Items.Add(Wallpapers.BuildMenu(Item));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(Item("Uyku", Sleep));
-        menu.Items.Add(Item("Yeniden Başlat…", () => Confirm("Bilgisayarınızı şimdi yeniden başlatmak istiyor musunuz?",
-            "Açık uygulamalar kapatılacak.", "Yeniden Başlat", () => Run("shutdown.exe", "/r /t 0"))));
-        menu.Items.Add(Item("Kapat…", () => Confirm("Bilgisayarınızı şimdi kapatmak istiyor musunuz?",
-            "Açık uygulamalar kapatılacak.", "Kapat", () => Run("shutdown.exe", "/s /t 0"))));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(Item("Ekranı Kilitle", () => LockWorkStation()));
-        menu.Items.Add(Item("Oturumu Kapat…", () => Confirm("Tüm uygulamalardan çıkıp oturumu kapatmak istiyor musunuz?",
-            "", "Oturumu Kapat", () => Run("shutdown.exe", "/l"))));
-        menu.Items.Add(new Separator());
-
-        var sub = new MenuItem { Header = "MacStyle" };
-        var auto = new MenuItem { Header = "Oturum açılınca başlat", IsCheckable = true, IsChecked = App.AutoStart };
-        auto.Click += (_, _) => App.AutoStart = auto.IsChecked;
-        var taskbar = new MenuItem { Header = "Windows görev çubuğunu gizle", IsCheckable = true, IsChecked = App.Config.HideWindowsTaskbar };
-        taskbar.Click += (_, _) => app.SetTaskbarHidden(taskbar.IsChecked);
-        var glass = new MenuItem { Header = "Buzlu cam efekti", IsCheckable = true, IsChecked = App.Config.Translucent };
-        glass.Click += (_, _) =>
+        if (Updater.Pending is { } pending)
         {
-            App.Config.Translucent = glass.IsChecked; App.Config.Save();
-            App.RefreshAppearance();
-        };
-        var lockScreen = new MenuItem { Header = "Mac tarzı kilit ekranı", IsCheckable = true, IsChecked = LockScreenStyle.Enabled };
-        lockScreen.Click += async (_, _) =>
-        {
-            bool on = lockScreen.IsChecked;
-            var error = on ? await LockScreenStyle.EnableAsync() : await LockScreenStyle.DisableAsync();
-            if (error != null) Notify(error);
-            else if (on) LockScreenMod.Preload(); // bir sonraki kilitte hazır olsun
-        };
-        sub.Items.Add(auto);
-        sub.Items.Add(taskbar);
-        sub.Items.Add(glass);
-        sub.Items.Add(lockScreen);
-        var macNotif = new MenuItem { Header = "Mac tarzı bildirimler (sağ üstte)", IsCheckable = true, IsChecked = App.Config.MacNotifications };
-        macNotif.Click += (_, _) =>
-        {
-            App.Config.MacNotifications = macNotif.IsChecked;
-            App.Config.Save();
-            if (macNotif.IsChecked) MacNotifications.Start(); else MacNotifications.Stop();
-        };
-        sub.Items.Add(macNotif);
-        // Kilit ekranı teması (Mac tarzı kilit ekranı açıkken kilit ekranına yüklenen DLL kullanır)
-        var lockTheme = new MenuItem { Header = "Kilit ekranı teması" };
-        foreach (var (key, name) in new[] { ("sonoma", "Sonoma"), ("tahoe", "Tahoe (büyük, kalın)"), ("minimal", "Minimal (küçük saat)"), ("vertical", "Dikey (saat ve dakika alt alta)") })
-        {
-            var t = new MenuItem { Header = name, IsCheckable = true, IsChecked = App.Config.LockTheme == key };
-            t.Click += (_, _) => { App.Config.LockTheme = key; App.Config.Save(); LockScreenMod.WriteSettings(); };
-            lockTheme.Items.Add(t);
+            Notify($"MacStyle {pending.Version.ToString(3)} kuruluyor. Birkaç saniye kapanıp kendiliğinden yeniden açılacak.");
+            Updater.Install();
+            return;
         }
-        lockTheme.Items.Add(new Separator());
-        var lockAnim = new MenuItem { Header = "Dakika değişince saat animasyonu", IsCheckable = true, IsChecked = App.Config.LockAnimate };
-        lockAnim.Click += (_, _) => { App.Config.LockAnimate = lockAnim.IsChecked; App.Config.Save(); LockScreenMod.WriteSettings(); };
-        lockTheme.Items.Add(lockAnim);
-        lockTheme.IsEnabled = LockScreenStyle.Enabled;
-        sub.Items.Add(lockTheme);
-        var snap = new MenuItem { Header = "Pencereleri ekrana yapıştır (bölme)", IsCheckable = true, IsChecked = SystemTweaks.SnapEnabled };
-        snap.Click += (_, _) => SystemTweaks.SnapEnabled = snap.IsChecked;
-        var grid = new MenuItem { Header = "Masaüstü simgelerini ızgaraya hizala", IsCheckable = true, IsChecked = SystemTweaks.DesktopGrid };
-        grid.Click += (_, _) => SystemTweaks.SetDesktopGrid(grid.IsChecked);
-        var alttab = new MenuItem { Header = "Mac tarzı Alt+Tab", IsCheckable = true, IsChecked = App.Config.MacAltTab };
-        alttab.Click += (_, _) =>
+        // Yeni sürüm bulununca hemen haber ver: indirme ~1 dk sürebilir, bitince kurulup yeniden açılır
+        try
         {
-            App.Config.MacAltTab = alttab.IsChecked; App.Config.Save();
-            if (alttab.IsChecked) AppSwitcher.Start(); else AppSwitcher.Stop();
-        };
-        sub.Items.Add(snap);
-        sub.Items.Add(grid);
-        sub.Items.Add(alttab);
-        var deskMenu = new MenuItem { Header = "Mac tarzı masaüstü sağ tık menüsü", IsCheckable = true, IsChecked = App.Config.MacDesktopMenu };
-        deskMenu.Click += (_, _) =>
-        {
-            App.Config.MacDesktopMenu = deskMenu.IsChecked; App.Config.Save();
-            if (deskMenu.IsChecked) DesktopMenu.Start(); else DesktopMenu.Stop();
-        };
-        sub.Items.Add(deskMenu);
-        // Windows'un kendi kilit ekranı ve sağ tık menüleri: Windhawk modlarıyla (Windows 11)
-        var windhawk = new MenuItem { Header = "Mac Kilit Ekranı ve Menüler (Windhawk)" };
-        windhawk.Items.Add(Item("Mac kilit ekranı modu (Windows 10 ve 11): kodu kopyala…", CopyLockScreenMod));
-        windhawk.Items.Add(Item("Kilit ekranı (Windows 11): Lock Screen Clock Styler → \"Minimalist Sonoma\"", () => OpenWindhawk("lock-screen-clock-styler")));
-        windhawk.Items.Add(Item("Sağ tık menüleri: Explorer Translucent Menus", () => OpenWindhawk("explorer-translucent-menus")));
-        windhawk.Items.Add(new Separator());
-        windhawk.Items.Add(Item("Windhawk'ı indir…", () => Open("https://windhawk.net")));
-        sub.Items.Add(windhawk);
-        var widgets = new MenuItem { Header = "Masaüstüne Widget Ekle" };
-        foreach (var (type, name) in Widgets.Types)
-            widgets.Items.Add(Item(name, () => Widgets.Add(type)));
-        sub.Items.Add(new Separator());
-        sub.Items.Add(widgets);
-        sub.Items.Add(new Separator());
-        sub.Items.Add(Item("Ayar dosyasını aç", () => Open(Config.FilePath)));
-        sub.Items.Add(new Separator());
-        if (Updater.Installed)
-        {
-            var autoUpdate = new MenuItem { Header = "Otomatik güncelle", IsCheckable = true, IsChecked = App.Config.AutoUpdate };
-            autoUpdate.Click += (_, _) => { App.Config.AutoUpdate = autoUpdate.IsChecked; App.Config.Save(); };
-            sub.Items.Add(autoUpdate);
-            if (Updater.Pending is { } pending)
-                sub.Items.Add(Item($"Güncellemeyi Şimdi Kur ({pending.Version.ToString(3)})", () =>
-                {
-                    Notify($"MacStyle {pending.Version.ToString(3)} kuruluyor. Birkaç saniye kapanıp kendiliğinden yeniden açılacak.");
-                    Updater.Install();
-                }));
-            else
-                sub.Items.Add(Item("Güncellemeleri Denetle…", async () =>
-                {
-                    // Yeni sürüm bulununca hemen haber ver: indirme ~1 dk sürebilir, bitince kurulup yeniden açılır
-                    var result = await Updater.CheckAsync(manual: true, v => Dispatcher.BeginInvoke(() =>
-                        Notify($"MacStyle {v.ToString(3)} bulundu ve indiriliyor.\n\nİnince kendiliğinden kurulacak: MacStyle birkaç saniye kapanıp yeni sürümle yeniden açılacak (yaklaşık 1 dakika).")));
-                    if (result != null) Notify(result);
-                }));
+            var result = await Updater.CheckAsync(manual: true, v => Application.Current.Dispatcher.BeginInvoke(() =>
+                Notify($"MacStyle {v.ToString(3)} bulundu ve indiriliyor.\n\nİnince kendiliğinden kurulacak: MacStyle birkaç saniye kapanıp yeni sürümle yeniden açılacak (yaklaşık 1 dakika).")));
+            if (result != null) Notify(result);
         }
-        sub.Items.Add(new MenuItem { Header = $"Sürüm {Updater.Current.ToString(3)}" + (Updater.Installed ? "" : " (geliştirme)"), IsEnabled = false });
-        sub.Items.Add(Item("MacStyle'dan çık", app.Quit));
-        menu.Items.Add(sub);
-
-        menu.IsOpen = true;
+        catch (Exception ex) { App.Log(ex); }
     }
-
     /// <summary>Bilgi mesajı. Menü çubuğu odak almadığı için kutu diğer pencerelerin arkasında kalmasın: en üstte açılır.</summary>
     /// <summary>Bilgi kutusu (Mac tarzı). İlk paragraf başlık, gerisi açıklama olur.</summary>
-    static void Notify(string text)
+    internal static void Notify(string text)
     {
         int i = text.IndexOf("\n\n", StringComparison.Ordinal);
         if (i > 0) MacAlert.Info(text[..i], text[(i + 2)..]);
@@ -489,14 +550,14 @@ public partial class MenuBarWindow : Window
         return m;
     }
 
-    static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+    internal static void Open(string target) => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
 
     /// <summary>
     /// Windhawk modunun sayfası. Windows'un kilit ekranı ve Gezgin menüleri güvenli/sistem süreçlerinde çizilir;
     /// onları MacStyle değil, Windhawk'ın açık kaynak modları değiştirir (sadece Windows 11 22H2+).
     /// </summary>
     /// <summary>MacStyle'ın kendi kilit ekranı modunu (windhawk/macstyle-lockscreen.wh.cpp) panoya koyar.</summary>
-    static void CopyLockScreenMod()
+    internal static void CopyLockScreenMod()
     {
         using var s = typeof(MenuBarWindow).Assembly.GetManifestResourceStream("macstyle-lockscreen.wh.cpp");
         if (s == null) { Notify("Mod dosyası bulunamadı."); return; }
@@ -511,7 +572,7 @@ public partial class MenuBarWindow : Window
         if (!installed) Open("https://windhawk.net");
     }
 
-    static void OpenWindhawk(string mod)
+    internal static void OpenWindhawk(string mod)
     {
         if (Environment.OSVersion.Version.Build < 22621)
         {
@@ -522,9 +583,9 @@ public partial class MenuBarWindow : Window
         if (!installed) Notify("Önce Windhawk'ı kurun (windhawk.net, ücretsiz). Sonra bu menüden modu açıp Windhawk'ta \"Yükle\" deyin.");
         Open(installed ? $"https://windhawk.net/mods/{mod}" : "https://windhawk.net");
     }
-    static void Run(string exe, string args) => Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
+    internal static void Run(string exe, string args) => Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true });
 
-    static void Confirm(string title, string message, string primary, Action action)
+    internal static void Confirm(string title, string message, string primary, Action action)
     {
         if (MacAlert.Ask(title, message, primary)) action();
     }
@@ -533,5 +594,5 @@ public partial class MenuBarWindow : Window
     /// Modern Standby'lı (S0) cihazlarda ekranı kapatmak bilgisayarı bekleme moduna sokar —
     /// güç düğmesine basmakla aynı.
     /// </summary>
-    static void Sleep() => PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, new IntPtr(SC_MONITORPOWER), new IntPtr(2));
+    internal static void Sleep() => PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, new IntPtr(SC_MONITORPOWER), new IntPtr(2));
 }

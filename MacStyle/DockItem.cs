@@ -29,7 +29,21 @@ public sealed class DockItem : INotifyPropertyChanged
     public bool IsDownloads { get; init; }
     public List<IntPtr> Windows { get; } = new();
 
+    string? badge;
+    double progress;
+    bool attention;
+    /// <summary>Okunmamış sayısı (pencere başlığından), yoksa null.</summary>
+    public string? Badge { get => badge; set { Set(ref badge, value); Raise(nameof(HasBadge)); } }
+    public bool HasBadge => !string.IsNullOrEmpty(badge);
+    public bool HasProgress => progress > 0;
+    /// <summary>0..1 ilerleme (pencere başlığından), yoksa 0.</summary>
+    public double Progress { get => progress; set { Set(ref progress, value); Raise(nameof(HasProgress)); } }
+    /// <summary>Uygulama dikkat istiyor (görev çubuğunda yanıp sönecekti).</summary>
+    public bool Attention { get => attention; set => Set(ref attention, value); }
+
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    void Raise(string prop) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
 
     void Set<T>(ref T field, T value, [CallerMemberName] string? prop = null)
     {

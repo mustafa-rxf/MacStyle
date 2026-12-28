@@ -194,7 +194,7 @@ internal static class IconLoader
         return n;
     }
 
-    static ImageSource? FromShell(string parsingName, int px)
+    internal static ImageSource? FromShell(string parsingName, int px)
     {
         try
         {

@@ -52,7 +52,7 @@ internal static class MacNotifications
     /// <summary>Açılışta (ayar açıksa). Ayar kapalıysa ve önceden kalmış bir yedek varsa onu geri yükler.</summary>
     public static async void Start()
     {
-        if (!App.Config.MacNotifications) { Restore(); return; }
+        if (!App.Config.MacNotifications) { if (!Focus.On) Restore(); return; }
         if (running) return;
         try
         {
@@ -72,6 +72,13 @@ internal static class MacNotifications
         running = false;
         NotificationBanner.DismissAll();
         Restore();
+    }
+
+    /// <summary>Odak modu: Mac tarzı bildirimler kapalıysa Windows balonlarını da susturur, odak bitince geri getirir.</summary>
+    public static void Quiet(bool on)
+    {
+        if (running) return; // Windows balonları zaten gizli, bizim balonu CheckAsync göstermez
+        if (on) Suppress(); else if (!App.Config.MacNotifications) Restore();
     }
 
     /// <summary>Windows balonlarını gizle (önceki ayarı bir kez yedekle).</summary>
@@ -128,8 +135,9 @@ internal static class MacNotifications
                 var now = DateTimeOffset.Now;
                 var show = fresh.Where(n => now - n.Time < TimeSpan.FromMinutes(2)).OrderBy(n => n.Time).TakeLast(3).ToList();
                 if (show.Count == 0) continue;
+                if (Focus.On) { Focus.Count(show.Count); continue; }
                 PlaySound("Notification.Default", IntPtr.Zero, 0x00010000 /*SND_ALIAS*/ | 0x0001 /*SND_ASYNC*/ | 0x0002 /*SND_NODEFAULT*/);
-                foreach (var n in show) NotificationBanner.Show(n);
+                foreach (var n in show) if (!DynamicIsland.Notify(n)) NotificationBanner.Show(n);
             }
             while (again);
         }

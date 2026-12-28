@@ -75,6 +75,18 @@ public partial class AppSwitcherWindow : Window
             s.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(1, d) { EasingFunction = new CubicEase() });
         };
         Backdrop.Bind(this, Surface, () => backdrop);
+        LiveGlass? live = null;
+        Loaded += (_, _) =>
+        {
+            var shown = DateTime.UtcNow;
+            live = LiveGlass.Start(new[] { Surface }, () => backdrop, bd =>
+            {
+                bool dark = backdrop?.IsDark ?? true;
+                backdrop = bd;
+                if (bd.IsDark != dark) GlassPalette.Apply(this, bd.IsDark, true);
+            }, () => IsVisible && (DateTime.UtcNow - shown).TotalMilliseconds > 180);
+        };
+        Closed += (_, _) => live?.Stop();
         Select(start);
     }
 
@@ -122,9 +134,14 @@ internal static class AppSwitcher
     /// arayüz iş parçacığında olsaydı MacStyle bir an meşgulken (animasyon, cam hesaplama) bilgisayardaki bütün
     /// klavye girişi gecikirdi. Burada her tuş anında karar verilir, işler arayüze gönderilir.
     /// </summary>
+    // Aynı klavye kancası Hızlı Bakış'ın Boşluk tuşunu da taşır
+    static bool Wanted => App.Config.MacAltTab || App.Config.QuickLook || App.Config.MacWinTab;
+    static bool winTab; // Win+Tab'ın Tab'ı basılı: tekrarları ve bırakılışı da Windows'a gitmesin
+    public static void Refresh() { if (Wanted) Start(); else Stop(); }
+
     public static void Start()
     {
-        if (thread != null) return;
+        if (!Wanted || thread != null) return;
         ui = Application.Current.Dispatcher;
         proc ??= Hook;
         thread = new Thread(() =>
@@ -146,7 +163,7 @@ internal static class AppSwitcher
             thread.Join(1000);
             thread = null;
         }
-        switching = false;
+        switching = winTab = false;
         Cancel();
     }
 
@@ -164,7 +181,19 @@ internal static class AppSwitcher
             bool down = msg is WM_KEYDOWN or WM_SYSKEYDOWN, up = msg is WM_KEYUP or WM_SYSKEYUP;
             try
             {
-                if ((k.flags & LLKHF_INJECTED) == 0)
+                if ((down || up) && !switching && QuickLook.OnKey(k.vkCode, down)) return (IntPtr)1;
+                if (k.vkCode == VK_TAB && winTab) { if (up) winTab = false; return (IntPtr)1; }
+                // Dokunmatik yüzeyin üç parmak hareketi de Win+Tab gönderir, o yüzden üretilmiş tuşlar da sayılır
+                if (k.vkCode == VK_TAB && down && App.Config.MacWinTab && (MissionControl.IsOpen || !App.IsFullscreen) && (k.flags & LLKHF_ALTDOWN) == 0
+                    && (GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0) && GetAsyncKeyState(0x11) >= 0)
+                {
+                    winTab = true;
+                    keybd_event(0xE8, 0, 0, UIntPtr.Zero); // Win bırakılınca Başlat açılmasın
+                    keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                    Post(MissionControl.Toggle);
+                    return (IntPtr)1;
+                }
+                if ((k.flags & LLKHF_INJECTED) == 0 && App.Config.MacAltTab)
                 {
                     if (k.vkCode == VK_TAB && down && (k.flags & LLKHF_ALTDOWN) != 0)
                     {

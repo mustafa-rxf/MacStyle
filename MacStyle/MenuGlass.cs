@@ -48,12 +48,16 @@ internal static class MenuGlass
             try { Glass(surface); }
             catch (Exception ex) { App.Log(ex); }
             Appear(host);
+            KeepLive(surface);
         }, DispatcherPriority.Render);
     }
 
     static void Glass(Border surface)
     {
-        if (!App.UseTranslucency || surface.ActualWidth <= 0) return;
+        glass.Remove(surface);
+        // Cam kapatıldıysa önceki açılıştan kalan görüntü durmasın: şablonun düz rengine dön
+        if (!App.UseTranslucency) { surface.ClearValue(Border.BackgroundProperty); return; }
+        if (surface.ActualWidth <= 0) return;
         if (PresentationSource.FromVisual(surface) is not HwndSource src) return;
         IntPtr hwnd = src.Handle;
         var tl = surface.PointToScreen(new Point(0, 0));
@@ -61,21 +65,41 @@ internal static class MenuGlass
         int on = 1, off = 0;
         // Menü penceresi ekrandan anlık çekilir: kopyada kendisi görünmesin
         Native.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref on, 4);
-        var dock = DockWindow.Instance;
-        bool dockHidden = dock?.HideFromCapture(true) ?? false;
-        DwmFlush();
         Backdrop? bd;
         try
         {
             const int m = 24; // kenarda kırılma: biraz dışını da kopyala
-            bd = Backdrop.Capture((int)tl.X - m, (int)tl.Y - m, (int)(br.X - tl.X) + 2 * m, (int)(br.Y - tl.Y) + 2 * m, Backdrop.Tone.Auto, 3);
+            Backdrop? Copy() => Backdrop.Capture((int)tl.X - m, (int)tl.Y - m, (int)(br.X - tl.X) + 2 * m, (int)(br.Y - tl.Y) + 2 * m, Backdrop.Tone.Auto, 3);
+            DwmFlush();
+            // Dock kopyada görünmesin: yoksa camın kırılan alt kenarı hemen alttaki simgeyi çekip renkli bir çizgi yapıyor
+            bd = LiveGlass.Excluding(LiveGlass.Own(), Copy) ?? Copy();
         }
-        finally
+        finally { Native.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref off, 4); }
+        if (bd != null) { surface.Background = bd.BrushFor(surface); glass[surface] = bd; }
+    }
+
+    static readonly Dictionary<Border, Backdrop> glass = new();
+    static readonly Dictionary<Border, LiveGlass> live = new();
+
+    /// <summary>Menü açık durduğu sürece camı arkasını izler; menü kapanınca kendiliğinden durur.</summary>
+    static void KeepLive(Border surface)
+    {
+        if (live.Remove(surface, out var old)) old.Stop();
+        if (!glass.ContainsKey(surface)) return;
+        var opened = DateTime.UtcNow;
+        var g = LiveGlass.Start(new[] { surface }, () => glass.GetValueOrDefault(surface), bd => glass[surface] = bd,
+            () => surface.IsVisible && (DateTime.UtcNow - opened).TotalMilliseconds > 220, Backdrop.Tone.Auto, 3);
+        if (g == null) return;
+        live[surface] = g;
+        void Closed(object s, DependencyPropertyChangedEventArgs e)
         {
-            Native.DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref off, 4);
-            if (dockHidden) dock!.HideFromCapture(false);
+            if (surface.IsVisible) return;
+            surface.IsVisibleChanged -= Closed;
+            g.Stop();
+            glass.Remove(surface);
+            if (live.GetValueOrDefault(surface) == g) live.Remove(surface);
         }
-        if (bd != null) surface.Background = bd.BrushFor(surface);
+        surface.IsVisibleChanged += Closed;
     }
 
     static void Appear(FrameworkElement host)
