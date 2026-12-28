@@ -163,7 +163,14 @@ internal sealed class MacAlert : Window
                 Backdrop? bd;
                 try { bd = Backdrop.Capture((int)tl.X - 30, (int)tl.Y - 30, (int)(br.X - tl.X) + 60, (int)(br.Y - tl.Y) + 60, Backdrop.Tone.Auto, 3); }
                 finally { Native.DwmSetWindowAttribute(hwnd, 13, ref off, 4); }
-                if (bd != null) surface.Background = bd.BrushFor(surface);
+                if (bd != null)
+                {
+                    surface.Background = bd.BrushFor(surface);
+                    var shown = DateTime.UtcNow;
+                    var live = LiveGlass.Start(new[] { surface }, () => bd, n => bd = n,
+                        () => (DateTime.UtcNow - shown).TotalMilliseconds > 300, Backdrop.Tone.Auto, 3);
+                    Closed += (_, _) => live?.Stop();
+                }
             }
             Native.ForceForeground(new WindowInteropHelper(this).Handle);
         }

@@ -28,8 +28,36 @@ public sealed class Config
     public int IconSize { get; set; } = 40;
     public double Magnification { get; set; } = 1.25;
     public bool HideWindowsTaskbar { get; set; } = true;
+    /// <summary>Eski PC modu: cam, büyütme ve arka plan hazırlığı kapanır; Dock ve menü çubuğu kalır.</summary>
+    public bool LowPower { get; set; }
+    /// <summary>Sağ alttaki program simgeleri (Discord, Steam, antivirüs…) menü çubuğunda görünsün.</summary>
+    public bool ShowTrayIcons { get; set; } = true;
+    /// <summary>Dock simgesinin üstünde durunca pencerelerin canlı önizlemesi açılsın.</summary>
+    public bool WindowPreviews { get; set; } = true;
+    /// <summary>Kullanıcı pencere yapıştırmayı MacStyle'dan kapattı: açılışta kapatılır, çıkışta geri açılır.</summary>
+    public bool SnapOff { get; set; }
+    /// <summary>Küçülen pencere huni gibi bükülerek Dock'a akar (macOS Genie).</summary>
+    public bool Genie { get; set; } = true;
+    /// <summary>Gezgin'de ve masaüstünde Boşluk: dosya önizlemesi.</summary>
+    public bool QuickLook { get; set; } = true;
+    /// <summary>Kopyalananların geçmişi (Alt+V). Sadece bellekte durur.</summary>
+    public bool ClipboardHistory { get; set; } = true;
+    /// <summary>Logo menüsündeki simge kutuları maviden mora yumuşak geçişli olsun (kapalıyken hepsi yarı saydam cam).</summary>
+    public bool MenuColors { get; set; } = true;
+    /// <summary>Menü çubuğunun ortasındaki Dinamik Ada (şarkı, sayaç, indirme, bildirim).</summary>
+    public bool DynamicIsland { get; set; } = true;
+    /// <summary>Program simgeleri menü çubuğunda macOS'taki gibi tek renk.</summary>
+    public bool MonoTrayIcons { get; set; } = true;
+    /// <summary>Sol üst, sağ üst, sol alt, sağ alt köşelerin işi (bkz. HotCorners.Actions; boş: yok).</summary>
+    public List<string> HotCorners { get; set; } = new() { "", "", "mission", "desktop" };
+    /// <summary>Açık odak modu (dnd, work, game, sleep) ve bitiş zamanı.</summary>
+    public string? FocusMode { get; set; }
+    public DateTime? FocusUntil { get; set; }
+    /// <summary>Kıyı Dalgası duvar kağıdı günün saatine göre değişsin.</summary>
+    public bool DynamicWallpaper { get; set; }
     /// <summary>Alt+Tab yerine macOS tarzı uygulama değiştirici.</summary>
     public bool MacAltTab { get; set; } = true;
+    public bool MacWinTab { get; set; } = true; // Win+Tab: Windows'un Görev Görünümü yerine Mission Control
     /// <summary>Kilit ekranı resmi = duvar kağıdı, Spotlight ve ipuçları kapalı (bkz. LockScreenStyle).</summary>
     public bool MacLockScreen { get; set; }
     /// <summary>Pencere yapıştırma kapatma + serbest masaüstü simgeleri bir kez uygulandı mı?</summary>

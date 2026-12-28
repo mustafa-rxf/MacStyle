@@ -21,7 +21,7 @@ internal static class PopupPanel
     public static bool TestMode;
     static readonly List<Window> open = new();
 
-    public enum Anchor { MenuBarRight, ScreenCenterTop, AboveDock }
+    public enum Anchor { MenuBarRight, MenuBarLeft, ScreenCenterTop, AboveDock }
 
     /// <summary>AboveDock panelinin dayandığı nokta (DIP): Dock'taki simgenin ortası (X) ve Dock'un üstü (Y).</summary>
     public static Point DockAnchor;
@@ -89,7 +89,14 @@ internal static class PopupPanel
         var st = new State { Window = w, Root = root, Anchor = anchor, Content = single ? root.Children[^1] : null };
         states[w] = st;
         st.ApplyGlass = ApplyGlass;
-        st.Capture = () => { if (App.UseTranslucency) backdrop = CaptureBehind(w, anchor); };
+        st.Capture = () => { if (App.UseTranslucency) backdrop = LiveGlass.Excluding(LiveGlass.Own(), () => CaptureBehind(w, anchor)) ?? CaptureBehind(w, anchor); };
+        // Panel açıkken arkası değişirse (video, kaydırma, taşınan pencere) cam da değişsin
+        st.StartLive = () => LiveGlass.Start(glass!, () => backdrop, bd =>
+        {
+            bool dark = backdrop?.IsDark ?? true;
+            backdrop = bd;
+            if (bd.IsDark != dark) GlassPalette.Apply(w, bd.IsDark, true);
+        }, () => w.IsVisible && !st.Hiding && !Backdrop.IsSuspended(w) && (DateTime.UtcNow - st.OpenedAt).TotalMilliseconds > 380);
         AnimateSetup(st);
 
         w.SourceInitialized += (_, _) =>
@@ -119,7 +126,7 @@ internal static class PopupPanel
         // Açıldıktan hemen sonraki odak dalgalanmalarında kapanmasın.
         w.Deactivated += (_, _) =>
         {
-            if (!w.IsVisible || st.Hiding) return;
+            if (!w.IsVisible || st.Hiding || TestMode) return;
             if ((DateTime.UtcNow - st.OpenedAt).TotalMilliseconds < 400) { w.Dispatcher.BeginInvoke(() => w.Activate()); return; }
             w.Close();
         };
@@ -132,7 +139,7 @@ internal static class PopupPanel
             e.Cancel = true;
             Dismiss(st, animate: true);
         };
-        w.Closed += (_, _) => { st.StopOutside?.Invoke(); open.Remove(w); states.Remove(w); App.EnergySaverChanged -= ApplyGlass; };
+        w.Closed += (_, _) => { st.StopOutside?.Invoke(); st.Live?.Stop(); open.Remove(w); states.Remove(w); App.EnergySaverChanged -= ApplyGlass; };
     }
 
     sealed class State
@@ -148,6 +155,8 @@ internal static class PopupPanel
         public Action? StopOutside;
         public Action ApplyGlass = () => { };
         public Action Capture = () => { };
+        public Func<LiveGlass?> StartLive = () => null;
+        public LiveGlass? Live;
         public Action? OnOpen;
         /// <summary>Camı açan/kapatan yuvarlak kırpma (cam görüntüsü hiç ölçeklenmez/kaymaz).</summary>
         public readonly RectangleGeometry Clip = new() { RadiusX = Radius, RadiusY = Radius };
@@ -238,8 +247,10 @@ internal static class PopupPanel
         if (!open.Contains(w)) open.Add(w);
         st.StopOutside?.Invoke();
         // Dışarı (boşluğa, başka pencereye, masaüstüne) tıklanınca kapan — odak alamasa bile.
-        st.StopOutside = OutsideClick.Add(r => r == st.Hwnd || r == MenuBarWindow.Handle, () => { if (w.IsVisible) w.Close(); });
+        st.StopOutside = OutsideClick.Add(r => r == st.Hwnd || r == MenuBarWindow.Handle, () => { if (w.IsVisible && !TestMode) w.Close(); });
         if (!TestMode) ForceForeground(st.Hwnd);
+        st.Live?.Stop();
+        st.Live = st.StartLive();
         App.Perf("fg");
         BeginOpenAnimation(st);
         // İçerik tazeleme animasyon başladıktan sonra: ilk kareyi geciktirmesin
@@ -252,6 +263,8 @@ internal static class PopupPanel
         if (w.IsVisible && !st.Hiding) st.DismissedAt = DateTime.UtcNow;
         st.StopOutside?.Invoke();
         st.StopOutside = null;
+        st.Live?.Stop();
+        st.Live = null;
         open.Remove(w);
         if (!w.IsVisible) return;
         if (!animate)
@@ -306,9 +319,9 @@ internal static class PopupPanel
             const double mm = 40;
             return Backdrop.Capture((int)((l - mm) * s), (int)((t - mm) * s), (int)((width + 2 * mm) * s), (int)((DockAnchor.Y - t + mm) * s));
         }
-        double left = anchor == Anchor.MenuBarRight ? SystemParameters.PrimaryScreenWidth - width - 10
+        double left = anchor == Anchor.MenuBarLeft ? 10 : anchor == Anchor.MenuBarRight ? SystemParameters.PrimaryScreenWidth - width - 10
                                                     : (SystemParameters.PrimaryScreenWidth - width) / 2;
-        double top = anchor == Anchor.MenuBarRight ? MenuBarWindow.BarHeight + 6 : SystemParameters.PrimaryScreenHeight * 0.18;
+        double top = anchor is Anchor.MenuBarRight or Anchor.MenuBarLeft ? MenuBarWindow.BarHeight + 6 : SystemParameters.PrimaryScreenHeight * 0.18;
         // Panel daha önce açıldıysa boyu bilinir: sadece o kadarını (+ büyüyebileceği pay) kopyala
         double height = SystemParameters.PrimaryScreenHeight - top;
         if (w.ActualHeight > 0) height = Math.Min(height, w.ActualHeight + 560); // Wi-Fi listesi açılınca uzayabilir
@@ -328,9 +341,9 @@ internal static class PopupPanel
             w.Top = Math.Max(MenuBarWindow.BarHeight + 6, DockAnchor.Y - DockGap - w.ActualHeight);
             return;
         }
-        if (anchor == Anchor.MenuBarRight)
+        if (anchor is Anchor.MenuBarRight or Anchor.MenuBarLeft)
         {
-            w.Left = SystemParameters.PrimaryScreenWidth - w.ActualWidth - 10;
+            w.Left = anchor == Anchor.MenuBarLeft ? 10 : SystemParameters.PrimaryScreenWidth - w.ActualWidth - 10;
             w.Top = MenuBarWindow.BarHeight + 6;
         }
         else

@@ -42,6 +42,28 @@ internal static class Widgets
     {
         wallpaper = App.UseTranslucency ? Backdrop.FromWallpaper() : null;
         foreach (var w in windows) w.ApplyGlass();
+        MenuBarWindow.Instance?.ApplyBackdrop();
+    }
+
+    static string stamp = "";
+
+    /// <summary>
+    /// Bazı duvar kağıdı değişiklikleri (slayt gösterisi, Windows temaları) bildirim göndermez: dakikada bir
+    /// dosyanın tarihine bakılır, değiştiyse camlar yenilenir.
+    /// </summary>
+    public static void CheckWallpaper()
+    {
+        try
+        {
+            var f = new FileInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Windows\Themes\TranscodedWallpaper"));
+            string now = f.Exists ? f.LastWriteTimeUtc.Ticks + ":" + f.Length : "";
+            bool changed = stamp != "" && now != stamp;
+            stamp = now == "" ? "-" : now;
+            if (!changed) return;
+            RefreshWallpaper();
+            DockWindow.Instance?.OnWallpaperChanged();
+        }
+        catch (Exception ex) { App.Log(ex); }
     }
 
     public static void Add(string type)

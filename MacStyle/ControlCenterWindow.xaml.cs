@@ -62,13 +62,80 @@ public partial class ControlCenterWindow : Window
             int v = (int)BrightnessSlider.Value;
             Task.Run(() => Brightness.Set(v));
         };
+        UpdateFocusTile();
         bool first = true;
-        PopupPanel.OnOpen(this, async () => { if (first) { first = false; await InitAsync(); } else await RefreshAsync(); });
+        PopupPanel.OnOpen(this, async () => { UpdateFocusTile(); if (first) { first = false; await InitAsync(); } else await RefreshAsync(); });
         Closed += (_, _) => brightnessDebounce.Stop();
+    }
+
+    // ---------------------------------------------------------------- Odak
+    void UpdateFocusTile()
+    {
+        var m = MacStyle.Focus.Current;
+        FocusToggle.IsChecked = m != null;
+        FocusIcon.Kind = m?.Icon ?? "moon";
+        FocusName.Text = m?.Name ?? "Odak";
+        FocusSub.Text = MacStyle.Focus.Status;
+    }
+    void FocusToggle_Click(object sender, RoutedEventArgs e) { MacStyle.Focus.Set(MacStyle.Focus.On ? null : "dnd", null); UpdateFocusTile(); }
+    void FocusOpen_Click(object sender, RoutedEventArgs e) => MenuBarWindow.Instance?.OpenFocus();
+
+    // ---------------------------------------------------------------- Ses çıkışı ve uygulama sesleri
+    async void AudioExpand_Click(object sender, RoutedEventArgs e)
+    {
+        if (AudioPanel.Visibility == Visibility.Visible) { Smooth.Collapse(AudioPanel); AudioChevron.Text = "\uE76C"; return; }
+        await FillAudioAsync();
+        AudioChevron.Text = "\uE70D";
+        Smooth.Expand(AudioPanel);
+    }
+
+    void UpdateAudioDevice(List<AudioMixer.Device> devices) => AudioDeviceName.Text = devices.FirstOrDefault(d => d.IsDefault)?.Name ?? "";
+
+    async Task FillAudioAsync()
+    {
+        var devices = await Task.Run(AudioMixer.Devices);
+        var apps = AudioMixer.Apps(); // oturum nesneleri kaydırıcılar için arayüz iş parçacığında kalır
+        UpdateAudioDevice(devices);
+        AudioPanel.Children.Clear();
+        AudioPanel.Children.Add(Caption(devices.Count == 0 ? "Ses çıkışı bulunamadı" : "Çıkış"));
+        foreach (var d in devices)
+        {
+            var row = new DockPanel();
+            var tick = new TextBlock { Text = "✓", Width = 18, Visibility = d.IsDefault ? Visibility.Visible : Visibility.Hidden };
+            row.Children.Add(tick);
+            row.Children.Add(new TextBlock { Text = d.Name, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12.5 });
+            var b = new Button { Style = (Style)FindResource("PlainButton"), Padding = new Thickness(6, 4, 6, 4), Content = row, ToolTip = d.Name };
+            b.Click += async (_, _) =>
+            {
+                if (d.IsDefault || !AudioMixer.SetDefault(d.Id)) return;
+                await FillAudioAsync();
+                loading = true;
+                if (Audio.Get() is double v) VolumeSlider.Value = v;
+                loading = false;
+            };
+            AudioPanel.Children.Add(b);
+        }
+        if (apps.Count == 0) return;
+        AudioPanel.Children.Add(Caption("Uygulamalar"));
+        foreach (var a in apps.Take(6))
+        {
+            var g = new Grid { Margin = new Thickness(2, 3, 2, 5) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.Children.Add(new TextBlock { Text = a.Name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, 8, 0), ToolTip = a.Name });
+            var s = new Slider { Style = (Style)FindResource("MacSlider"), Tag = "\uE767", Value = a.Volume };
+            s.ValueChanged += (_, ev) => a.Volume = ev.NewValue;
+            Grid.SetColumn(s, 1);
+            g.Children.Add(s);
+            AudioPanel.Children.Add(g);
+        }
+
+        TextBlock Caption(string t) => new() { Text = t, Style = (Style)FindResource("Sub"), Margin = new Thickness(2, 10, 0, 4) };
     }
 
     async Task InitAsync()
     {
+        _ = Task.Run(AudioMixer.Devices).ContinueWith(t => UpdateAudioDevice(t.Result), TaskScheduler.FromCurrentSynchronizationContext());
         UpdateBattery();
         UpdateSaverTile();
         Action onSaver = () => Dispatcher.BeginInvoke(() => { UpdateSaverTile(); UpdateBattery(); });
@@ -110,6 +177,9 @@ public partial class ControlCenterWindow : Window
         UpdateSaverTile();
         _ = UpdateWifiSubtitleAsync();
         WifiList.ResetPassword();
+        AudioPanel.Visibility = Visibility.Collapsed;
+        AudioChevron.Text = "\uE76C";
+        _ = Task.Run(AudioMixer.Devices).ContinueWith(t => UpdateAudioDevice(t.Result), TaskScheduler.FromCurrentSynchronizationContext());
         var vol = Audio.Get();
         if (vol is double v) VolumeSlider.Value = v;
         var br = await Task.Run(Brightness.Get);

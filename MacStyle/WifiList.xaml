@@ -30,7 +30,7 @@
                                            VerticalAlignment="Center" Visibility="{Binding LockVisibility}"/>
                                 <Grid Width="18" Height="18" Margin="8,0,0,0">
                                     <TextBlock x:Name="Check" Text="&#xE73E;" FontFamily="{StaticResource IconFont}" FontSize="12"
-                                               Foreground="#FF0A84FF" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                               Foreground="{DynamicResource PanelFg}" VerticalAlignment="Center" HorizontalAlignment="Center"
                                                Visibility="{Binding CheckVisibility}"/>
                                     <!-- Bağlanıyor: dönen halka -->
                                     <Ellipse x:Name="Spinner" Width="14" Height="14" StrokeThickness="2" Visibility="Collapsed"

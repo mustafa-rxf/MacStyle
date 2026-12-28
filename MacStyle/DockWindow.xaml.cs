@@ -30,7 +30,7 @@ public partial class DockWindow : Window
     readonly DispatcherTimer refreshLate = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(1500) };
 
     // Simgeler büyütülmüş hâlde de net görünsün diye büyütme oranı kadar yüksek çözünürlükte yüklenir.
-    double IconPx => Math.Ceiling(App.Config.IconSize * ShellWindow.Scale(this) * Math.Max(1, App.Config.Magnification));
+    double IconPx => Math.Ceiling(App.Config.IconSize * ShellWindow.Scale(this) * Math.Max(1, App.Magnification));
 
     // ---- Otomatik gizleme
     // reveal: 0 = tamamen gizli (ekranın altında), 1 = tamamen görünür.
@@ -44,6 +44,10 @@ public partial class DockWindow : Window
     bool fadeHide;
     bool fullscreen;
     int xPx, yShownPx, yHiddenPx;
+    /// <summary>Dock'un üstünde zıplayan/büyüyen simgeler için saydam pay.</summary>
+    const double Head = 26;
+    int headPx;
+    internal IntPtr Handle => hwnd;
 
     public static DockWindow? Instance { get; private set; }
     readonly DockItem downloads;
@@ -56,10 +60,11 @@ public partial class DockWindow : Window
         else { openMenus = Math.Max(0, openMenus - 1); ScheduleHide(); }
     }
 
-    void OpenDownloads(object sender)
+    TrashWindow? trashPanel;
+    void OpenStack(object sender, DateTime closedAt, Action toggle)
     {
         // Bu tıklama, açık paneli "dışarı tıklama" olarak az önce kapattıysa yeniden açma
-        if ((DateTime.UtcNow - DownloadsWindow.ClosedAt).TotalMilliseconds < 350) return;
+        if ((DateTime.UtcNow - closedAt).TotalMilliseconds < 350) return;
         if (sender is FrameworkElement b)
         {
             double s = ShellWindow.Scale(this);
@@ -67,7 +72,7 @@ public partial class DockWindow : Window
             var top = Root.PointToScreen(new Point(0, 0));
             PopupPanel.DockAnchor = new Point(center.X / s, top.Y / s);
         }
-        PopupPanel.Toggle(ref downloadsPanel, () => new DownloadsWindow());
+        toggle();
     }
 
     public DockWindow()
@@ -92,14 +97,24 @@ public partial class DockWindow : Window
             // Dock görünürken arkası değişti: camı yeniden çek. Ekran kopyası ekran kartını kısa süre bekletir;
             // pencere açılırken/geçerken bunu yapmamak için olaylar durulunca (son olaydan 400 ms sonra) bir kez çekilir.
             glassRefresh.Stop();
-            if (revealTarget > 0 && !fadeHide && IsVisible) CaptureBackdrop();
+            if (revealTarget > 0 && !fadeHide && IsVisible && live == null) CaptureBackdrop(); // canlı cam zaten izliyor
+            UpdateLive();
+            if (live != null && !AppWindowOnPrimary()) glassRefresh.Start(); // izleme süresi dolunca kapansın
         };
+        titlesSoon.Tick += (_, _) => { titlesSoon.Stop(); RefreshTitles(); };
+        peek.Tick += (_, _) => { peek.Stop(); TryHide(); };
+        previewDelay.Tick += (_, _) => { previewDelay.Stop(); OpenPreview(); };
         MouseEnter += (_, _) => hideDelay.Stop();
         MouseLeave += (_, _) => { magnified = false; RelaxIcons(); ScheduleHide(); };
         MouseMove += Dock_MouseMove;
 
         SourceInitialized += OnSourceInitialized;
-        App.EnergySaverChanged += ApplyBackdrop;
+        App.EnergySaverChanged += () =>
+        {
+            if (App.UseTranslucency && backdrop == null && hwnd != IntPtr.Zero) CaptureBackdrop();
+            ApplyBackdrop();
+            if (hwnd != IntPtr.Zero) UpdateLive();
+        };
         App.Foreground.Changed += OnForegroundChanged;
         App.FullscreenChanged += OnFullscreenChanged;
         DpiChanged += (_, _) => { ReloadIcons(); Place(); };
@@ -192,20 +207,26 @@ public partial class DockWindow : Window
         desktopCheck.Stop();
         if (!AutoHide || fullscreen) return;
         if (DesktopVisible()) ShowDock();
-        else if (revealTarget > 0 && openMenus == 0 && !IsMouseOver && !CursorInDockZone()) { HideNow(); return; }
+        else if (revealTarget > 0 && openMenus == 0 && !peek.IsEnabled && !IsMouseOver && !CursorInDockZone()) { HideNow(); return; }
         if (++desktopCheckStep < 3) { desktopCheck.Interval = TimeSpan.FromMilliseconds(400); desktopCheck.Start(); }
     }
 
     readonly DispatcherTimer glassRefresh = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(400) };
+    DateTime watchUntil = DateTime.MinValue;
     void RefreshGlassSoon()
     {
         if (revealTarget <= 0 || !App.UseTranslucency) return;
+        // Son pencere kapanırken de izle: arkası boşalana kadar cam canlı kalsın, eski görüntü asılı durmasın
+        watchUntil = DateTime.UtcNow.AddMilliseconds(1500);
+        UpdateLive();
+        LiveGlass.Stir();
         glassRefresh.Stop(); // her yeni olay bekleme süresini baştan başlatır: art arda olaylar tek kopya
         glassRefresh.Start();
     }
 
     void OnForegroundChanged(IntPtr fg)
     {
+        foreach (var it in AllItems) if (it.Attention && it.Windows.Contains(fg)) it.Attention = false;
         RefreshGlassSoon();
         if (!AutoHide) return;
         // Masaüstüne geçilince Dock çıksın (pencere animasyonu bitince, arkasını doğru kopyalamak için)
@@ -223,6 +244,7 @@ public partial class DockWindow : Window
     {
         if (Showcase.Active) return;
         hideDelay.Stop();
+        peek.Stop();
         fadeHide = true;
         AnimateTo(0, fast: true);
     }
@@ -271,7 +293,7 @@ public partial class DockWindow : Window
 
     void AnimateTo(double target, bool fast = false)
     {
-        if (target <= 0) DockLabel.HideNow();
+        if (target <= 0) { DockLabel.HideNow(); live?.Stop(); live = null; }
         if (target > 0 && fadeHide) { fadeHide = false; SetFade(1); }
         // Gizliyken açılıyor: arkasını şimdi (Dock ekranda değilken) kopyala
         if (target > 0 && reveal < 0.001 && revealTarget < 0.001) CaptureBackdrop();
@@ -323,6 +345,7 @@ public partial class DockWindow : Window
             if (t >= 1)
             {
                 reveal = revealTarget; slideActive = false;
+                UpdateLive();
                 if (fadeHide && reveal < 0.001) { fadeHide = false; SetFade(1); } // ekran dışında: bir sonraki açılış için
                 if (screenBelow && reveal < 0.001) ParkSoon();
             }
@@ -376,7 +399,7 @@ public partial class DockWindow : Window
     {
         int y = (int)Math.Round(yHiddenPx + (yShownPx - yHiddenPx) * reveal);
         ClipToScreen(y);
-        SetWindowPos(hwnd, HWND_TOPMOST, xPx, WindowY(y), 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, xPx, WindowY(y) - headPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     /// <summary>
@@ -392,7 +415,7 @@ public partial class DockWindow : Window
         parkTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(150), DispatcherPriority.Background, (_, _) =>
         {
             parkTimer!.Stop();
-            if (reveal < 0.001 && !slideActive) SetWindowPos(hwnd, HWND_TOPMOST, xPx, yHiddenPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+            if (reveal < 0.001 && !slideActive) SetWindowPos(hwnd, HWND_TOPMOST, xPx, yHiddenPx - headPx, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
         }, Dispatcher);
         parkTimer.Stop();
         parkTimer.Start();
@@ -417,7 +440,7 @@ public partial class DockWindow : Window
         double offset = screenBelow && WindowY(y) == yShownPx ? (y - yShownPx) / scale : 0;
         if (!ReferenceEquals(root.RenderTransform, slide)) root.RenderTransform = slide;
         if (Math.Abs(slide.Y - offset) > 0.01) slide.Y = offset;
-        double visible = screenBelow ? (screenBottomPx - y) / scale : double.PositiveInfinity;
+        double visible = screenBelow ? (screenBottomPx - y) / scale + Head : double.PositiveInfinity;
         if (visible >= ActualHeight) visible = double.PositiveInfinity;
         if (visible == clippedTo) return;
         clippedTo = visible;
@@ -484,6 +507,9 @@ public partial class DockWindow : Window
         refreshLate.Stop();
         if (framesOn) CompositionTarget.Rendering -= OnFrame;
         hideDelay.Stop();
+        titlesSoon.Stop(); peek.Stop(); previewDelay.Stop();
+        live?.Stop();
+        WindowPreview.CloseNow();
         edge?.Close();
         DeregisterShellHookWindow(hwnd);
         appBar?.Unregister();
@@ -510,31 +536,28 @@ public partial class DockWindow : Window
     {
         int m = (int)(30 * ShellWindow.Scale(this));
         // Ekran kopyası saydam pencereleri de içerir: Dock ekrandayken kendi camını da çeker, her yenilemede
-        // cam üst üste biner ve parlar. Çekim süresince Dock'u ekran görüntülerinden hariç tut (ekranda görünmeye
-        // devam eder); DwmFlush, işaretin bir sonraki karede uygulanmasını bekler.
-        bool exclude = hwnd != IntPtr.Zero && IsVisible;
-        // Windows 10 2004 öncesinde bu işaret yok: görünürken yeniden kopyalama (kendi camını kopyalardı)
-        if (exclude && !SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) return;
-        if (exclude) DwmFlush();
-        try { backdrop = Backdrop.Capture(xPx - m, yShownPx - m, lastWidthPx + 2 * m, lastHeightPx + 2 * m, Backdrop.Tone.Clear, blur: 2); }
-        finally { if (exclude) SetWindowDisplayAffinity(hwnd, WDA_NONE); }
+        // cam üst üste biner ve parlar. Kopya, kendi pencerelerimiz hariç tutularak alınır.
+        var bd = LiveGlass.Excluding(LiveGlass.Own(), () =>
+            Backdrop.Capture(xPx - m, yShownPx - m, lastWidthPx + 2 * m, lastHeightPx + 2 * m, Backdrop.Tone.Clear, blur: 2));
+        if (bd == null) return; // Windows 10 2004 öncesi: görünürken yeniden kopyalanamaz
+        backdrop = bd;
         ApplyBackdrop();
     }
 
-    const uint WDA_NONE = 0, WDA_EXCLUDEFROMCAPTURE = 0x11;
+    // ---------------------------------------------------------------- Canlı cam
+    LiveGlass? live;
 
     /// <summary>
-    /// Dock'un üstünde açılan menülerin camı hesaplanırken Dock kopyada görünmesin: yoksa camın kırılan alt kenarı
-    /// hemen alttaki simgeyi (ör. mavi VS Code simgesi) çekip menünün altında renkli bir çizgi yapıyor.
-    /// Ekranda hiçbir şey değişmez, sadece ekran kopyasından çıkar.
+    /// Dock bir uygulamanın üstünde duruyorsa camı arkasını izler. Sadece masaüstü görünürken çalışmaz: arkası
+    /// sabittir, boşta hiçbir şey uyanmaz (duvar kağıdı değişimi ayrıca bildirilir).
     /// </summary>
-    internal bool HideFromCapture(bool hide)
+    void UpdateLive()
     {
-        if (hwnd == IntPtr.Zero || !IsVisible) return false;
-        return SetWindowDisplayAffinity(hwnd, hide ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE) && hide;
+        bool need = App.UseTranslucency && !fullscreen && revealTarget > 0 && reveal > 0.999 && (DateTime.UtcNow < watchUntil || AppWindowOnPrimary());
+        if (!need) { live?.Stop(); live = null; return; }
+        live ??= LiveGlass.Start(new[] { Surface }, () => backdrop, bd => backdrop = bd,
+                                 () => IsVisible && !slideActive && reveal > 0.999, Backdrop.Tone.Clear);
     }
-    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
-    [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmFlush();
     DispatcherTimer? wallpaperTimer;
 
     /// <summary>
@@ -570,6 +593,8 @@ public partial class DockWindow : Window
     {
         if (appBar == null || hwnd == IntPtr.Zero) return;
         double scale = ShellWindow.Scale(this);
+        FitIcons(scale);
+        headPx = (int)Math.Round(Head * scale);
         int w = WidthPx(scale);
         int h = (int)Math.Round((double)Application.Current.Resources["DockHeight"] * scale);
         int gap = (int)Math.Round(BottomGap * scale);
@@ -587,7 +612,7 @@ public partial class DockWindow : Window
         bool sizeChanged = w != lastWidthPx || h != lastHeightPx || backdrop == null;
         lastWidthPx = w; lastHeightPx = h;
         if (sizeChanged && reveal < 0.001 || backdrop == null && !IsVisible) CaptureBackdrop();
-        SetWindowPos(hwnd, HWND_TOPMOST, xPx, WindowY(y), w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_TOPMOST, xPx, WindowY(y) - headPx, w, h + headPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 
         // Alt kenardaki görünmez tetikleyici: Dock genişliğinde, 2 piksel yüksekliğinde.
         if (edge != null && !fullscreen)
@@ -601,7 +626,19 @@ public partial class DockWindow : Window
 
     void PlaceIfSizeChanged()
     {
+        FitIcons(ShellWindow.Scale(this));
         if (WidthPx(ShellWindow.Scale(this)) != lastWidthPx) Place();
+    }
+
+    /// <summary>Çok uygulama açıkken Dock ekrandan taşmasın: simgeler sığacak kadar küçülür, yer açılınca eski boyuna döner.</summary>
+    void FitIcons(double scale)
+    {
+        var res = Application.Current.Resources;
+        double fixedDip = 11 * (extras.Count > 0 ? 2 : 1) + 12 + 10 + 8;
+        double room = (GetSystemMetrics(SM_CXSCREEN) / scale - 24 - fixedDip) / (items.Count + extras.Count + 3);
+        double icon = Math.Max(16, Math.Min(Math.Clamp(App.Config.IconSize, 24, 96), Math.Floor(room - 8)));
+        if (Math.Abs((double)res["IconSize"] - icon) < 0.5) return;
+        res["IconSize"] = icon; res["ItemWidth"] = icon + 8; res["DockHeight"] = icon + 17; res["SeparatorHeight"] = icon * 0.75;
     }
 
     /// <summary>Genişliği öğe sayısından hesaplar (şablonların yüklenmesini beklemeye gerek yok).</summary>
@@ -635,6 +672,10 @@ public partial class DockWindow : Window
         if (msg == shellHookMsg)
         {
             int code = (int)wParam & 0x7FFF;
+            if (((int)wParam & 0xFFFF) == 0x8006 /*HSHELL_FLASH*/) { OnFlash(lParam); return IntPtr.Zero; }
+            if (code == 6 /*HSHELL_REDRAW: başlık değişti*/ && !titlesSoon.IsEnabled) titlesSoon.Start();
+            if (code == 8 /*HSHELL_LANGUAGE*/) MenuBarWindow.Instance?.UpdateLanguage();
+            if (code is 1 or 2) MenuBarWindow.Instance?.RefreshTraySoon();
             // Pencere kapandı (2), küçültüldü/büyütüldü (5) ya da "hiçbir şey" öne geçti (4, pencere yok): masaüstü göründü mü?
             if (code is 1 /*HSHELL_WINDOWCREATED*/ or HSHELL_WINDOWDESTROYED or 5 /*HSHELL_GETMINRECT*/) RefreshGlassSoon();
             if (code is 1 /*HSHELL_WINDOWCREATED*/ or HSHELL_WINDOWDESTROYED or 5 /*HSHELL_GETMINRECT*/ || code == 4 /*HSHELL_WINDOWACTIVATED*/ && lParam == IntPtr.Zero)
@@ -825,36 +866,129 @@ public partial class DockWindow : Window
         }
         ExtrasSeparator.Visibility = extras.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         App.Perf("rr coll");
+        RefreshTitles();
         PlaceIfSizeChanged();
         App.Perf("rr placed");
     }
 
     static DockItem? ItemOf(object sender) => (sender as FrameworkElement)?.DataContext as DockItem;
 
+    // ---------------------------------------------------------------- Rozet, ilerleme, dikkat çekme
+    readonly DispatcherTimer titlesSoon = new(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(300) };
+    readonly DispatcherTimer peek = new() { Interval = TimeSpan.FromMilliseconds(2800) };
+
+    /// <summary>Okunmamış sayısı ve ilerleme pencere başlıklarından okunur (başlık değişince Windows haber verir).</summary>
+    void RefreshTitles()
+    {
+        foreach (var it in AllItems)
+        {
+            int count = 0; double progress = 0;
+            foreach (var w in it.Windows)
+            {
+                if (!IsWindow(w)) continue;
+                var (c, p) = TitleInfo.Parse(WindowTitle(w), ClassName(w));
+                count += c; progress = Math.Max(progress, p);
+            }
+            it.Badge = count == 0 ? null : count > 99 ? "99+" : count.ToString();
+            it.Progress = progress;
+            if (it.Attention && it.Windows.Count == 0) it.Attention = false;
+        }
+    }
+
+    /// <summary>Uygulama dikkat istiyor: Dock kısa süre çıkar, simgesi zıplar, noktası turuncu kalır (uygulama açılana dek).</summary>
+    void OnFlash(IntPtr w)
+    {
+        if (w == GetForegroundWindow()) return;
+        var item = AllItems.FirstOrDefault(i => i.Windows.Contains(w));
+        if (item == null || item.Attention) return; // her yanıp sönmede yeniden zıplamasın
+        item.Attention = true;
+        if (fullscreen || MacStyle.Focus.On) return; // odak modunda sadece noktası turuncu olur
+        if (AutoHide && revealTarget <= 0) { ShowDock(); peek.Stop(); peek.Start(); }
+        Dispatcher.BeginInvoke(() =>
+        {
+            foreach (var b in AllButtons()) if (ReferenceEquals(b.DataContext, item)) Bounce(b);
+        }, DispatcherPriority.Background);
+    }
+
+    // ---------------------------------------------------------------- Pencere önizlemesi
+    readonly DispatcherTimer previewDelay = new() { Interval = TimeSpan.FromMilliseconds(450) };
+    FrameworkElement? previewTarget;
+
+    void HoverPreview(FrameworkElement el)
+    {
+        previewDelay.Stop();
+        previewTarget = el;
+        if (!App.Config.WindowPreviews || App.Config.LowPower) return;
+        bool running = ItemOf(el) is { IsRunning: true };
+        if (WindowPreview.IsOpen) { if (running) OpenPreview(); else WindowPreview.CloseNow(); }
+        else if (running) previewDelay.Start();
+    }
+
+    void OpenPreview()
+    {
+        if (previewTarget is not { IsMouseOver: true } el || ItemOf(el) is not { } item || openMenus > (WindowPreview.IsOpen ? 1 : 0)) return;
+        var wins = item.Windows.Where(IsWindow).ToList();
+        if (wins.Count > 0) ShowPreview(el, item, wins);
+    }
+
+    void ShowPreview(FrameworkElement el, DockItem item, List<IntPtr> wins)
+    {
+        DockLabel.HideNow();
+        var tl = el.PointToScreen(new Point(0, 0));
+        double s = ShellWindow.Scale(this);
+        try { WindowPreview.Open(this, item, wins, new Rect(tl.X, yShownPx, el.ActualWidth * s, lastHeightPx), s); }
+        catch (Exception ex) { App.Log(ex); }
+    }
+
     // ---------------------------------------------------------------- Etkileşim
     void Item_Click(object sender, RoutedEventArgs e)
     {
         DockLabel.HideNow();
+        previewDelay.Stop();
+        bool previewWasOpen = WindowPreview.IsOpen;
+        WindowPreview.CloseNow();
         var item = ItemOf(sender);
         if (item == null) return;
         try
         {
             if (item.IsLaunchpad) { LaunchpadWindow.Toggle(); return; }
-            if (item.IsDownloads) { OpenDownloads(sender); return; }
-            if (item.IsTrash) { Launch(item); return; }
+            if (item.IsDownloads) { OpenStack(sender, DownloadsWindow.ClosedAt, () => PopupPanel.Toggle(ref downloadsPanel, () => new DownloadsWindow())); return; }
+            if (item.IsTrash) { OpenStack(sender, TrashWindow.ClosedAt, () => PopupPanel.Toggle(ref trashPanel, () => new TrashWindow())); return; }
 
             var wins = item.Windows.Where(IsWindow).ToList();
             if (wins.Count == 0) { Bounce(sender); Launch(item); refreshLate.Stop(); refreshLate.Start(); return; }
 
-            if (wins.Count > 1) { ShowWindowPicker(sender, item, wins); return; } // birden çok pencere: seçtir
+            if (wins.Count > 1) // birden çok pencere: seçtir
+            {
+                if (App.Config.WindowPreviews && !App.Config.LowPower && sender is FrameworkElement el) { if (!previewWasOpen) ShowPreview(el, item, wins); else ActivateWindow(wins[0]); }
+                else ShowWindowPicker(sender, item, wins);
+                return;
+            }
 
             // Küçültülmüş pencere Windows'ta hâlâ "öndeki" sayılabilir (başka pencere öne gelmediyse): önce onu aç
             var w = wins[0];
-            if (IsIconic(w) || w != GetForegroundWindow()) ActivateWindow(w); // öne getir
-            else ShowWindow(w, SW_MINIMIZE);                                  // zaten öndeyse küçült
+            if (IsIconic(w) || w != GetForegroundWindow()) { if (!Genie.Restore(w)) ActivateWindow(w); } // öne getir
+            else Genie.Minimize(w);                                           // zaten öndeyse küçült
         }
         catch (Exception ex) { App.Log(ex); }
     }
+
+    bool genieHold;
+    /// <summary>Genie efekti başlıyor: Dock görünsün ve bitene kadar gizlenmesin. Pencerenin akacağı simgenin yeri (piksel).</summary>
+    internal Rect? GenieBegin(IntPtr w)
+    {
+        if (fullscreen || hwnd == IntPtr.Zero || lastWidthPx == 0) return null; // gizli Dock da olur: aşağıda çıkarılır
+        var item = AllItems.FirstOrDefault(i => i.Windows.Contains(w));
+        // Yeni açılan pencere henüz simgesine bağlanmadıysa Dock'un ortasına aksın
+        var b = item == null ? null : AllButtons().FirstOrDefault(x => ReferenceEquals(x.DataContext, item));
+        double s = ShellWindow.Scale(this), size = App.Config.IconSize * s;
+        double center = b == null ? xPx + lastWidthPx / 2.0 : b.PointToScreen(new Point(b.ActualWidth / 2, 0)).X;
+        if (!genieHold) { genieHold = true; Hold(true); }
+        ShowDock();
+        int bottom = GetSystemMetrics(SM_CYSCREEN);
+        return new Rect(center - size / 2, Math.Min(yShownPx + 8 * s, bottom - size), size, size);
+    }
+    internal void GenieEnd() { if (genieHold) { genieHold = false; Hold(false); } }
 
     /// <summary>Aynı uygulamanın birden çok penceresi: başlıklarıyla liste, tıklanan öne gelir.</summary>
     void ShowWindowPicker(object sender, DockItem item, List<IntPtr> wins)
@@ -912,7 +1046,9 @@ public partial class DockWindow : Window
     // Uygulama adı etiketi (WPF ToolTip yerine: her gösterimde pencere oluşturup arayüzü dondurmuyor)
     void Item_MouseEnter(object sender, MouseEventArgs e)
     {
-        if (sender is FrameworkElement el && openMenus == 0) DockLabel.Hover(el, ItemOf(sender)?.Name);
+        if (sender is not FrameworkElement el) return;
+        if (openMenus == 0) DockLabel.Hover(el, ItemOf(sender)?.Name);
+        HoverPreview(el);
     }
 
     bool magnified;
@@ -924,12 +1060,12 @@ public partial class DockWindow : Window
     /// </summary>
     void Dock_MouseMove(object sender, MouseEventArgs e)
     {
-        double m = App.Config.Magnification;
+        double m = App.Magnification;
         if (m <= 1.001) return;
         var buttons = AllButtons();
         if (buttons.Count == 0) return;
         double mx = e.GetPosition(DockContent).X;
-        double W = (double)Application.Current.Resources["ItemWidth"], icon = App.Config.IconSize;
+        double W = (double)Application.Current.Resources["ItemWidth"], icon = (double)Application.Current.Resources["IconSize"];
         double sigma = 1.15 * W, k = (m - 1);
         magnified = true;
         foreach (var b in buttons)
@@ -961,7 +1097,7 @@ public partial class DockWindow : Window
         move.X = offsetX;
     }
 
-    void Item_MouseLeave(object sender, MouseEventArgs e) { if (sender is FrameworkElement el) DockLabel.Leave(el); } // sıfırlama Dock'tan çıkınca yapılır
+    void Item_MouseLeave(object sender, MouseEventArgs e) { previewDelay.Stop(); if (sender is FrameworkElement el) DockLabel.Leave(el); } // sıfırlama Dock'tan çıkınca yapılır
 
     List<Button> AllButtons()
     {
@@ -995,7 +1131,7 @@ public partial class DockWindow : Window
     void Magnify(int hovered, List<Button>? buttons = null)
     {
         buttons ??= AllButtons();
-        double m = App.Config.Magnification, icon = App.Config.IconSize;
+        double m = App.Magnification, icon = App.Config.IconSize;
         double[] falloff = { 1, 0.45, 0.15 };
         var scales = buttons.Select((_, j) =>
         {
@@ -1057,7 +1193,7 @@ public partial class DockWindow : Window
     {
         var (_, move) = Transforms(sender);
         if (move == null) return;
-        var anim = new DoubleAnimationUsingKeyFrames { RepeatBehavior = new RepeatBehavior(3) };
+        var anim = new DoubleAnimationUsingKeyFrames { RepeatBehavior = new RepeatBehavior(App.Config.LowPower ? 1 : 3) };
         anim.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
         anim.KeyFrames.Add(new EasingDoubleKeyFrame(-18, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(260)),
             new QuadraticEase { EasingMode = EasingMode.EaseOut }));
@@ -1069,6 +1205,8 @@ public partial class DockWindow : Window
     void Item_RightClick(object sender, MouseButtonEventArgs e)
     {
         DockLabel.HideNow();
+        previewDelay.Stop();
+        WindowPreview.CloseNow();
         var item = ItemOf(sender);
         if (item == null) return;
         e.Handled = true;
@@ -1093,6 +1231,16 @@ public partial class DockWindow : Window
                 menu.Items.Add(Item(title, () => ActivateWindow(w)));
             }
             if (wins.Count > 0) menu.Items.Add(new Separator());
+
+            var recent = RecentFiles.For(item.ExePath);
+            if (recent.Count > 0)
+            {
+                var sub = new MenuItem { Header = "Son Dosyalar" };
+                foreach (var f in recent)
+                    sub.Items.Add(Item(Path.GetFileName(f.TrimEnd('\\')) is { Length: > 0 } n ? (n.Length > 50 ? n[..47] + "…" : n) : f,
+                        () => Process.Start(new ProcessStartInfo(f) { UseShellExecute = true })));
+                menu.Items.Add(sub);
+            }
 
             if (!string.IsNullOrEmpty(item.Launch))
                 menu.Items.Add(Item(wins.Count > 0 ? "Yeni Pencere" : "Aç", () => Launch(item)));

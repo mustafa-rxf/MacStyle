@@ -31,7 +31,8 @@ internal static class TaskbarHider
         }
 
         SetState(tray, ABS_AUTOHIDE | (originalState & ABS_ALWAYSONTOP));
-        foreach (var h in TrayWindows()) ShowWindow(h, SW_HIDE);
+        // Dock sadece ana ekranda: ikinci ekranın görev çubuğu tamamen gizlenmez, kenara gelince çıkar
+        ShowWindow(tray, SW_HIDE);
         hidden = true;
         StartGuard(tray);
     }
@@ -49,11 +50,36 @@ internal static class TaskbarHider
         uint tid = GetWindowThreadProcessId(tray, out uint pid);
         guardProc = (_, _, hwnd, idObject, _, _, _) =>
         {
-            if (!hidden || idObject != 0 /*OBJID_WINDOW*/) return;
-            var cls = ClassName(hwnd);
-            if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") ShowWindow(hwnd, SW_HIDE);
+            if (!hidden || peeking || idObject != 0 /*OBJID_WINDOW*/) return;
+            if (ClassName(hwnd) == "Shell_TrayWnd") ShowWindow(hwnd, SW_HIDE);
         };
         guardHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, IntPtr.Zero, guardProc, pid, tid, WINEVENT_OUTOFCONTEXT);
+    }
+
+    static bool peeking;
+    static System.Windows.Threading.DispatcherTimer? peekTimer;
+
+    /// <summary>Gerçek görev çubuğunu kısa süreliğine gösterir (simgelerin okunamadığı Windows sürümleri için).</summary>
+    public static void Peek(double seconds = 8)
+    {
+        var tray = FindWindow("Shell_TrayWnd", null);
+        if (!hidden || tray == IntPtr.Zero) return;
+        peeking = true;
+        SetState(tray, ABS_ALWAYSONTOP);
+        ShowWindow(tray, SW_SHOWNA);
+        peekTimer?.Stop();
+        peekTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+        peekTimer.Tick += (_, _) =>
+        {
+            // Fare görev çubuğundaysa bekle: tıklarken altından kaybolmasın
+            if (GetCursorPos(out var p) && GetWindowRect(tray, out var r) && p.Y >= r.Top && p.Y <= r.Bottom && p.X >= r.Left && p.X <= r.Right) return;
+            peekTimer!.Stop();
+            peeking = false;
+            if (!hidden) return;
+            SetState(tray, ABS_AUTOHIDE | (originalState & ABS_ALWAYSONTOP));
+            ShowWindow(tray, SW_HIDE);
+        };
+        peekTimer.Start();
     }
 
     static void StopGuard()
@@ -66,6 +92,8 @@ internal static class TaskbarHider
     {
         if (!hidden) return;
         hidden = false;
+        peeking = false;
+        peekTimer?.Stop();
         StopGuard();
         var tray = FindWindow("Shell_TrayWnd", null);
         if (tray != IntPtr.Zero)

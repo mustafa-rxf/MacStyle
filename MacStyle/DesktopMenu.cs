@@ -198,9 +198,13 @@ internal static class DesktopMenu
     static LowLevelProc? proc;
     static IntPtr swallowView; // sağ tuşa basılırken masaüstüydü: bırakınca bizim menü açılır
 
+    // Aynı fare kancası Genie efektine de haber verir (pencerenin "küçült" düğmesi)
+    static bool Wanted => App.Config.MacDesktopMenu || App.Config.Genie;
+    public static void Refresh() { if (Wanted) Start(); else Stop(); }
+
     public static void Start()
     {
-        if (!App.Config.MacDesktopMenu || thread != null) return;
+        if (!Wanted || thread != null) return;
         proc ??= Hook;
         thread = new Thread(() =>
         {
@@ -272,7 +276,12 @@ internal static class DesktopMenu
             }
             catch { }
         }
-        if (code == 0 && ((int)wParam == WM_RBUTTONDOWN || (int)wParam == WM_RBUTTONUP))
+        if (code == 0 && (int)wParam is 0x0201 or 0x0202 /*sol tuş basıldı / bırakıldı*/)
+        {
+            try { Genie.OnMouse((int)wParam == 0x0201, Marshal.PtrToStructure<MSLL>(lParam).pt); }
+            catch { }
+        }
+        if (code == 0 && App.Config.MacDesktopMenu && ((int)wParam == WM_RBUTTONDOWN || (int)wParam == WM_RBUTTONUP))
         {
             try
             {
@@ -550,6 +559,22 @@ internal static class DesktopMenu
         }
     }
 
+    /// <summary>Hızlı Bakış: görünümde seçili ilk öğenin yolu.</summary>
+    internal static string? FirstSelected(IntPtr view, bool desktop)
+    {
+        try
+        {
+            var selected = DocumentOf(view, desktop) is { } doc ? Call(doc, "SelectedItems") : null;
+            return Prop(selected, "Count") is int n && n > 0 ? Prop(Call(selected, "Item", 0), "Path") as string : null;
+        }
+        catch (Exception ex)
+        {
+            documents.TryRemove(view, out _);
+            App.Log($"Hızlı Bakış (seçili dosya): {ex.Message}");
+            return null;
+        }
+    }
+
     /// <summary>1: öğe (gerekirse seçilir), 0: boş yer, -1: başka bir şey (başlık, kaydırma çubuğu).</summary>
     static int Classify(Native.POINT pt)
     {
@@ -582,6 +607,22 @@ internal static class DesktopMenu
             if (Native.IsWindow(view)) return cached;
             documents.TryRemove(view, out _);
         }
+        return shell.Value.Invoke(() => FindDocument(view, desktop));
+    }
+
+    // Görünümün penceresini sormak (IOleWindow::GetWindow) "giriş eşzamanlı" bir çağrıdır: Windows bunu yalnızca STA iş
+    // parçacığından kabul eder, havuzdan (MTA) sorulunca 0x8001010D verir. Kabuk nesneleri bu iş parçacığında alınır.
+    static readonly Lazy<System.Windows.Threading.Dispatcher> shell = new(() =>
+    {
+        var ready = new TaskCompletionSource<System.Windows.Threading.Dispatcher>();
+        var t = new Thread(() => { ready.SetResult(System.Windows.Threading.Dispatcher.CurrentDispatcher); System.Windows.Threading.Dispatcher.Run(); }) { IsBackground = true, Name = "Gezgin görünümleri" };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+        return ready.Task.Result;
+    });
+
+    static object? FindDocument(IntPtr view, bool desktop)
+    {
         var type = Type.GetTypeFromCLSID(CLSID_ShellWindows);
         if (type == null || Activator.CreateInstance(type) is not IShellWindows windows) return null;
         object? doc = null;
@@ -596,18 +637,23 @@ internal static class DesktopMenu
             for (int i = 0, n = windows.Count; i < n && doc == null; i++)
             {
                 object? w = null;
-                try { w = windows.Item(i); } catch { }
+                try { w = windows.Item(i); } catch (Exception ex) { App.Perf($"kabuk penceresi {i}: {ex.Message}"); }
                 if (w is not IServiceProvider sp) continue;
                 // Sekmeli Gezgin'de aynı pencerede birden çok görünüm var: etkin görünümün penceresi eşleşmeli
                 Guid sid = SID_STopLevelBrowser, iid = IID_IShellBrowser;
-                if (sp.QueryService(ref sid, ref iid, out var pBrowser) != 0 || pBrowser == IntPtr.Zero) continue;
+                int hr = sp.QueryService(ref sid, ref iid, out var pBrowser);
+                App.Perf($"kabuk penceresi {i}/{n}: 0x{hr:X}");
+                if (hr != 0 || pBrowser == IntPtr.Zero) continue;
                 try
                 {
                     var browser = (IShellBrowser)Marshal.GetObjectForIUnknown(pBrowser);
-                    if (browser.QueryActiveShellView(out var sv) == 0 && sv != null && sv.GetWindow(out var h) == 0 && h == view)
-                        doc = Prop(w, "Document");
+                    int q = browser.QueryActiveShellView(out var sv), g = -1; IntPtr h = IntPtr.Zero;
+                    if (q == 0 && sv != null) g = sv.GetWindow(out h);
+                    App.Perf($"  görünüm 0x{q:X} pencere 0x{g:X} {h}");
+                    if (g == 0 && h == view) { var d = Prop(w, "Document"); App.Perf($"  Document {d?.GetType().Name ?? "boş"}"); doc = d; }
+                    App.Perf($"  aranan {view}, belge {doc != null}");
                 }
-                catch { }
+                catch (Exception ex) { App.Perf("  " + ex.GetType().Name + " " + ex.Message); }
                 finally { Marshal.Release(pBrowser); }
             }
         }
